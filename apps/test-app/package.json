@@ -8,6 +8,8 @@
   },
   "dependencies": {
     "@all1ndev/strapi-plugin-better-auth-shim": "workspace:*",
+    "@strapi/admin": "5.66.0",
+    "@strapi/data-transfer": "5.66.0",
     "@strapi/plugin-users-permissions": "5.66.0",
     "@strapi/strapi": "5.66.0",
     "better-sqlite3": "12.11.1",
@@ -17,6 +19,12 @@
     "react-dom": "18.3.1",
     "react-router-dom": "6.30.6",
     "styled-components": "6.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "18.3.32",
+    "jsonwebtoken": "9.0.3",
+    "knex": "3.3.0"
   },
   "engines": {
     "node": ">=24.0.0 <=24.x.x"
