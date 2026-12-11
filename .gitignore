@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.tmp/
+*.db
+.DS_Store
+.env
+apps/*/.strapi/
+apps/*/build/
+apps/*/types/generated/
+apps/*/public/uploads/*
+!apps/*/public/uploads/.gitkeep
+apps/*/.strapi-updater.json

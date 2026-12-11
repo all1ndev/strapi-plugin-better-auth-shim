@@ -1,0 +1,4 @@
+pnpm-lock.yaml
+dist/
+apps/*/.strapi/
+apps/*/types/generated/

@@ -1,0 +1,19 @@
+{
+  "name": "@all1ndev/api-tests",
+  "private": true,
+  "version": "0.0.0",
+  "description": "API tests: the shim in a real Strapi app, and the real better-auth client against it.",
+  "scripts": {
+    "pretest": "pnpm --filter @all1ndev/strapi-plugin-better-auth-shim build",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "9.0.3",
+    "@types/node": "22.20.2",
+    "better-auth": "1.7.14",
+    "jsonwebtoken": "9.0.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

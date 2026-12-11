@@ -1,0 +1,19 @@
+{
+  "name": "strapi-plugin-better-auth-shim-monorepo",
+  "private": true,
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.0.0 <=24.x.x"
+  },
+  "scripts": {
+    "build": "pnpm --filter @all1ndev/strapi-plugin-better-auth-shim build",
+    "verify": "pnpm --filter @all1ndev/strapi-plugin-better-auth-shim verify",
+    "typecheck": "pnpm --filter @all1ndev/strapi-plugin-better-auth-shim typecheck && pnpm --filter @all1ndev/api-tests typecheck",
+    "test": "pnpm --filter @all1ndev/api-tests test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "prettier": "3.10.2"
+  }
+}

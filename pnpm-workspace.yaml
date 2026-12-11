@@ -1,0 +1,14 @@
+packages:
+  - packages/*
+  - apps/*
+  - tests/*
+
+nodeLinker: hoisted
+
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+  '@swc/core': true
+  sharp: true
+  core-js: true
+  core-js-pure: true
