@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * Boots a Strapi app for the API tests, in this process, on a fresh SQLite database.
+ * Boots a Strapi app for the API tests, in this process, on a fresh database: SQLite, or Postgres
+ * or MySQL with `DATABASE_CLIENT` and the `DATABASE_*` connection (a database per run).
  *
  * Usage: node scripts/start-app.cjs <appDir> <port>, with an IPC channel (`fork`/`spawn` with
  * 'ipc'). It sends `{ type: 'ready' }` once listening, then answers `{ id, action, args }`
@@ -28,11 +29,71 @@ const jwt = requireFromApp('jsonwebtoken');
 
 process.env.HOST = '127.0.0.1';
 process.env.PORT = portArg;
-process.env.DATABASE_FILENAME = `.tmp/test-${portArg}.db`;
 process.env.NODE_ENV = process.env.NODE_ENV || 'test';
 process.env.STRAPI_TELEMETRY_DISABLED = 'true';
 
-fs.rmSync(path.join(appDir, process.env.DATABASE_FILENAME), { force: true });
+/* ---------------------------------------------------------------------------------------------- *
+ * A fresh database per run: a SQLite file, or a Postgres/MySQL database named after the port
+ * ---------------------------------------------------------------------------------------------- */
+
+const client = process.env.DATABASE_CLIENT || 'sqlite';
+const databaseName = `shim_test_${portArg}`;
+
+const adminConnection = () =>
+  requireFromApp('knex')({
+    client: client === 'postgres' ? 'pg' : 'mysql2',
+    connection: {
+      host: process.env.DATABASE_HOST || '127.0.0.1',
+      port: Number(process.env.DATABASE_PORT || (client === 'postgres' ? 5432 : 3306)),
+      user: process.env.DATABASE_USERNAME || 'strapi',
+      password: process.env.DATABASE_PASSWORD || 'strapi',
+      database: client === 'postgres' ? 'postgres' : undefined,
+      // As in apps/test-app/config/database.js
+      ...(client === 'mysql' ? { allowPublicKeyRetrieval: true } : {}),
+    },
+  });
+
+const dropDatabase = async (knex) =>
+  knex.raw(
+    client === 'postgres'
+      ? `DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`
+      : `DROP DATABASE IF EXISTS \`${databaseName}\``
+  );
+
+const createDatabase = async () => {
+  if (client === 'sqlite') {
+    process.env.DATABASE_FILENAME = `.tmp/test-${portArg}.db`;
+    fs.rmSync(path.join(appDir, process.env.DATABASE_FILENAME), { force: true });
+    return;
+  }
+
+  const knex = adminConnection();
+  try {
+    await dropDatabase(knex);
+    await knex.raw(
+      client === 'postgres'
+        ? `CREATE DATABASE "${databaseName}"`
+        : `CREATE DATABASE \`${databaseName}\``
+    );
+  } finally {
+    await knex.destroy();
+  }
+  process.env.DATABASE_NAME = databaseName;
+};
+
+const removeDatabase = async () => {
+  if (client === 'sqlite') {
+    fs.rmSync(path.join(appDir, process.env.DATABASE_FILENAME), { force: true });
+    return;
+  }
+
+  const knex = adminConnection();
+  try {
+    await dropDatabase(knex);
+  } finally {
+    await knex.destroy();
+  }
+};
 
 /* ---------------------------------------------------------------------------------------------- *
  * Fake providers
@@ -152,6 +213,8 @@ const createActions = (strapi) => {
 };
 
 (async () => {
+  await createDatabase();
+
   const { createStrapi } = requireFromApp('@strapi/strapi');
 
   const app = await createStrapi({
@@ -187,6 +250,7 @@ const createActions = (strapi) => {
 
   process.on('disconnect', async () => {
     await app.destroy();
+    await removeDatabase().catch(() => {});
     process.exit(0);
   });
 })().catch((error) => {

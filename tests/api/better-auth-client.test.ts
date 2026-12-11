@@ -1,6 +1,6 @@
 /**
- * The real `better-auth/client` against the shim, configured as a
- * frontend in Bearer mode would be: `basePath` is the only difference with the upstream
+ * The real `better-auth/client` against the shim, in Bearer mode and in cookie mode (a browser
+ * on a trusted origin). Configured as a frontend would be: `basePath` is the only difference with the upstream
  * end-users plugin, which serves `/api/auth`. Users & Permissions runs in its default JWT mode:
  * the shim doesn't depend on it.
  */
@@ -11,6 +11,49 @@ import { usernameClient } from 'better-auth/client/plugins';
 import { startTestApp, type TestApp } from './helpers/test-app';
 
 let app: TestApp;
+
+const APP_ORIGIN = 'http://app.test';
+
+/**
+ * A browser on `origin`, for cookie mode: it keeps the cookies the server sets and sends them
+ * back, with the `Origin` header a browser adds to cross-origin requests.
+ */
+const createBrowser = (origin = APP_ORIGIN) => {
+  const cookies = new Map<string, string>();
+
+  const browserFetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set('origin', origin);
+    if (cookies.size > 0) {
+      headers.set('cookie', [...cookies].map(([name, value]) => `${name}=${value}`).join('; '));
+    }
+
+    const res = await fetch(input, { ...init, headers, redirect: 'manual' });
+
+    for (const cookie of res.headers.getSetCookie()) {
+      const [pair, ...attributes] = cookie.split(';');
+      const index = pair.indexOf('=');
+      const name = pair.slice(0, index).trim();
+      const value = pair.slice(index + 1).trim();
+      const expired = attributes.some((attribute) => /expires=thu, 01 jan 1970/i.test(attribute));
+      if (expired || value === '') {
+        cookies.delete(name);
+      } else {
+        cookies.set(name, value);
+      }
+    }
+
+    return res;
+  };
+
+  const client = createAuthClient({
+    baseURL: app.baseUrl,
+    basePath: '/api/better-auth',
+    fetchOptions: { customFetchImpl: browserFetch },
+  });
+
+  return { client, fetch: browserFetch, cookies };
+};
 
 const createClient = () => {
   let token: string | null = null;
@@ -34,7 +77,7 @@ const createClient = () => {
 };
 
 beforeAll(async () => {
-  app = await startTestApp({ env: { SHIM_RATE_LIMIT: 'false' } });
+  app = await startTestApp({ env: { SHIM_RATE_LIMIT: 'false', TRUSTED_ORIGINS: APP_ORIGIN } });
 
   await app.control('createEntry', { uid: 'api::article.article', data: { title: 'Hello' } });
   await app.control('enableActions', {
@@ -140,5 +183,54 @@ describe('better-auth/client in Bearer mode', () => {
     expect((await client.signOut()).error).toBeNull();
 
     expect((await app.request('/api/articles', { token: issued })).status).toBe(401);
+  });
+});
+
+describe('better-auth/client in cookie mode', () => {
+  const credentials = { name: 'Grace', email: 'grace@example.com', password: 'Grace1234' };
+
+  test('signUp.email, getSession and the content API with the session cookie', async () => {
+    const browser = createBrowser();
+
+    const signUp = await browser.client.signUp.email(credentials);
+    expect(signUp.error).toBeNull();
+    expect(browser.cookies.get('strapi.session_token')).toBe(signUp.data?.token);
+
+    const session = await browser.client.getSession();
+    expect(session.error).toBeNull();
+    expect(session.data?.user.email).toBe(credentials.email);
+
+    const articles = await browser.fetch(`${app.baseUrl}/api/articles`);
+    expect(articles.status).toBe(200);
+  });
+
+  test('updateUser and signOut, which clears the cookie', async () => {
+    const browser = createBrowser();
+    expect((await browser.client.signIn.email(credentials)).error).toBeNull();
+
+    expect((await browser.client.updateUser({ name: 'grace-cookie' })).error).toBeNull();
+    expect((await browser.client.getSession()).data?.user.name).toBe('grace-cookie');
+
+    expect((await browser.client.signOut()).error).toBeNull();
+    expect(browser.cookies.has('strapi.session_token')).toBe(false);
+    expect((await browser.client.getSession()).data).toBeNull();
+    expect((await browser.fetch(`${app.baseUrl}/api/articles`)).status).toBe(403);
+  });
+
+  test('a page on another origin cannot use the cookie', async () => {
+    const browser = createBrowser();
+    expect((await browser.client.signIn.email(credentials)).error).toBeNull();
+
+    // The same cookies, sent from a page on an untrusted origin
+    const evil = createBrowser('http://evil.test');
+    for (const [name, value] of browser.cookies) {
+      evil.cookies.set(name, value);
+    }
+
+    expect((await evil.client.getSession()).data).toBeNull();
+    expect((await evil.fetch(`${app.baseUrl}/api/articles`)).status).toBe(403);
+    expect((await evil.client.revokeSessions()).error).toMatchObject({ status: 401 });
+    // The session survived the attempt
+    expect((await browser.client.getSession()).data?.user.email).toBe(credentials.email);
   });
 });
