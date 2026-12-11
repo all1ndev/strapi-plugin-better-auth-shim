@@ -22,6 +22,18 @@ Node 22 and pnpm 12 (`mise install`).
 pnpm install
 pnpm build        # the plugin
 pnpm typecheck
-pnpm test         # builds the plugin, then runs the API tests
+pnpm test         # builds the plugin, then runs the API tests (SQLite)
 pnpm verify       # strapi-plugin verify
 ```
+
+The API tests also run on Postgres and MySQL. Each test file gets its own database, created and dropped by `scripts/start-app.cjs`:
+
+```bash
+docker run -d --rm --name shim-pg -e POSTGRES_USER=strapi -e POSTGRES_PASSWORD=strapi -p 5432:5432 postgres:16
+DATABASE_CLIENT=postgres pnpm test
+
+docker run -d --rm --name shim-mysql -e MYSQL_ROOT_PASSWORD=strapi -p 3306:3306 mysql:8.4
+DATABASE_CLIENT=mysql DATABASE_USERNAME=root pnpm test
+```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the checks and the API tests on all three databases.
