@@ -3,12 +3,78 @@ packages:
   - apps/*
   - tests/*
 
-nodeLinker: hoisted
+# Isolated linker with a machine-wide virtual store shared across checkouts
+nodeLinker: isolated
+virtualStoreType: global
+
+# Workspace projects see only what they declare. Strapi's packages load each other and the app's
+# plugins by name without declaring them, so only those are hoisted, out of the projects' reach,
+# into node_modules/.pnpm/node_modules (on NODE_PATH for the processes pnpm runs)
+hoistPattern:
+  - '@strapi/*'
+  - '@all1ndev/*'
+publicHoistPattern: []
+
+# Peers must be declared and must match
+autoInstallPeers: false
+resolvePeersFromWorkspaceRoot: false
+strictPeerDependencies: true
+# Optional peers come only from the project's own dependencies, not from elsewhere in the workspace
+projectScopedOptionalPeers: true
+
+# Upstream peer mismatches inside Strapi's own dependency tree
+overrides:
+  # Optional peer; Strapi's design system ships date-fns 2 alongside it
+  '@base-ui/react>date-fns:peer': ^2.30.0 || ^4.0.0
+  # Optional peer; only used for type extraction, and TypeScript 6 works
+  'react-intl>typescript:peer': ^4.7 || 5 || 6
+  '@formatjs/intl>typescript:peer': ^4.7 || 5 || 6
+
+# Dependencies Strapi's packages use without declaring them, at the versions already in the tree
+packageExtensions:
+  '@strapi/design-system@2.5.0':
+    dependencies:
+      # Peers of @uiw/react-codemirror and its basic setup, which design-system depends on
+      '@babel/runtime': 7.29.17
+      '@codemirror/autocomplete': 6.20.4
+      '@codemirror/language': 6.13.1
+      '@codemirror/lint': 6.9.8
+      '@codemirror/search': 6.7.3
+      '@codemirror/theme-one-dark': 6.1.3
+      codemirror: 6.0.2
+  '@strapi/strapi@5.66.0':
+    dependencies:
+      # Peer of esbuild-register
+      esbuild: 0.28.2
+      # Peer of @strapi/email
+      koa: 2.16.4
+  '@lazy-node/types-path@1.0.7':
+    dependencies:
+      # Peer of ts-type
+      ts-toolbelt: 9.6.0
+
+engineStrict: true
+pmOnFail: error
+verifyDepsBeforeRun: error
+disallowWorkspaceCycles: true
+failIfNoMatch: true
+saveExact: true
+
+# Supply chain
+# These versions, pinned by Strapi, lost provenance relative to an earlier release
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  - jose@4.15.9
+  - webpack-dev-middleware@7.4.6
+  - react-redux@8.1.3
+blockExoticSubdeps: true
+strictDepBuilds: true
+lockfile:
+  includeResolutionSettings: true
 
 allowBuilds:
   better-sqlite3: true
   esbuild: true
   '@swc/core': true
   sharp: true
-  core-js: true
   core-js-pure: true

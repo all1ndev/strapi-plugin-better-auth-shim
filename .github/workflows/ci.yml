@@ -40,6 +40,12 @@ jobs:
           restore-keys: pnpm-${{ runner.os }}-
 
       - run: pnpm install --frozen-lockfile
+      # An up-to-date lockfile skips the peer check at install, and `peers check` exits 0 on
+      # undeclared peers, so fail on its warnings too
+      - name: Peer dependencies
+        run: |
+          pnpm peers check 2>&1 | tee "$RUNNER_TEMP/peers.log"
+          ! grep -q '^WARN' "$RUNNER_TEMP/peers.log"
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm build
