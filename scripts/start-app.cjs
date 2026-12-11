@@ -12,7 +12,7 @@
  * No email leaves the server, and GitHub's and Apple's OAuth endpoints answer from here, so the
  * social sign-ins run through the real code.
  */
-const crypto = require('node:crypto');
+const { generateKeyPairSync } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -109,7 +109,7 @@ const APPLE = {
   keys: 'https://appleid.apple.com/auth/keys',
 };
 
-const appleKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const appleKey = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const appleKid = 'test-apple-key';
 const appleTokenRequests = [];
 let appleIdentity = null;
@@ -250,7 +250,9 @@ const createActions = (strapi) => {
 
   process.on('disconnect', async () => {
     await app.destroy();
-    await removeDatabase().catch(() => {});
+    await removeDatabase().catch(() => {
+      // Best effort: the process exits either way
+    });
     process.exit(0);
   });
 })().catch((error) => {

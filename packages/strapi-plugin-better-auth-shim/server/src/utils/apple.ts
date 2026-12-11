@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 
+import { isNonEmpty } from './strings.ts';
+
 /**
  * Sign in with Apple, which U&P has no provider for. Apple differs from the OAuth providers U&P's
  * flow handles: the client secret is a JWT signed with the app's private key, and asking for the
@@ -23,12 +25,15 @@ export interface AppleConfig {
 export interface AppleIdentity {
   sub: string;
   email: string;
-  nonce?: string;
+  nonce?: string | undefined;
 }
+
+type AppleJwk = crypto.JsonWebKey & { kid: string };
 
 export const isAppleConfigured = (
   config: AppleConfig | undefined
-): config is Required<AppleConfig> => Boolean(config?.teamId && config.keyId && config.privateKey);
+): config is Required<AppleConfig> =>
+  isNonEmpty(config?.teamId) && isNonEmpty(config.keyId) && isNonEmpty(config.privateKey);
 
 export const buildAuthorizeUrl = ({
   clientId,
@@ -91,45 +96,47 @@ export const exchangeCode = async ({
     error?: string;
   };
 
-  if (!response.ok || !body.id_token) {
+  if (!response.ok || !isNonEmpty(body.id_token)) {
     throw new Error(
-      body.error ? `Apple token exchange failed: ${body.error}` : 'Apple token exchange failed'
+      isNonEmpty(body.error)
+        ? `Apple token exchange failed: ${body.error}`
+        : 'Apple token exchange failed'
     );
   }
 
   return { access_token: body.access_token, id_token: body.id_token };
 };
 
-let jwksCache: { keys: Array<{ kid: string }>; fetchedAt: number } | null = null;
+let jwksCache: { keys: AppleJwk[]; fetchedAt: number } | null = null;
 
 const appleKey = async (kid: string) => {
-  const fresh = jwksCache && Date.now() - jwksCache.fetchedAt < 10 * 60 * 1000;
-  if (!fresh || !jwksCache?.keys.some((key) => key.kid === kid)) {
+  const fresh = jwksCache !== null && Date.now() - jwksCache.fetchedAt < 10 * 60 * 1000;
+  if (!fresh || jwksCache?.keys.some((key) => key.kid === kid) !== true) {
     const response = await fetch(APPLE_JWKS_URL);
     if (!response.ok) {
       throw new Error('Could not fetch the Apple signing keys');
     }
     jwksCache = {
-      keys: ((await response.json()) as { keys: Array<{ kid: string }> }).keys,
+      keys: ((await response.json()) as { keys: AppleJwk[] }).keys,
       fetchedAt: Date.now(),
     };
   }
 
-  const jwk = jwksCache?.keys.find((key) => key.kid === kid);
+  const jwk = jwksCache.keys.find((key) => key.kid === kid);
   if (!jwk) {
     throw new Error('Unknown Apple signing key');
   }
 
-  return crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' });
+  return crypto.createPublicKey({ key: jwk, format: 'jwk' });
 };
 
 /** Checks an Apple id token: signature, issuer, audience, expiry, nonce and a verified email. */
 export const verifyIdToken = async (
   idToken: string,
-  { clientId, nonce }: { clientId: string; nonce?: string }
+  { clientId, nonce }: { clientId: string; nonce?: string | undefined }
 ): Promise<AppleIdentity> => {
   const decoded = jwt.decode(idToken, { complete: true });
-  if (!decoded || typeof decoded.payload === 'string' || !decoded.header.kid) {
+  if (!decoded || typeof decoded.payload === 'string' || !isNonEmpty(decoded.header.kid)) {
     throw new Error('Invalid Apple id token');
   }
 
@@ -144,7 +151,7 @@ export const verifyIdToken = async (
   }
 
   // Apple sends booleans as strings in some tokens.
-  if (!payload.email || String(payload.email_verified) !== 'true') {
+  if (!isNonEmpty(payload.email) || String(payload.email_verified) !== 'true') {
     throw new Error('Email not verified by Apple');
   }
 

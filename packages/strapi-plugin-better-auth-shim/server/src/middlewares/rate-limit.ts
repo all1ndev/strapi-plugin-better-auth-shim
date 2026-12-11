@@ -1,7 +1,19 @@
 import type { Context, Next } from 'koa';
 import type { Core } from '@strapi/types';
 
-import { createShim } from '../utils/shim';
+import { require } from '../strapi.ts';
+import { createShim } from '../utils/shim.ts';
+
+interface RateLimitModule {
+  RateLimit: {
+    middleware: (options: {
+      interval: number;
+      max: number;
+      prefixKey: string;
+      handler: (ctx: Context) => void;
+    }) => (ctx: Context, next: Next) => Promise<void>;
+  };
+}
 
 /**
  * Per route and IP, never per body field: a key holding `body.email` would let a caller get a new
@@ -13,11 +25,12 @@ export default (_config: unknown, { strapi }: { strapi: Core.Strapi }) => {
   return async (ctx: Context, next: Next) => {
     const { enabled, interval, max } = shim.config('rateLimit');
     if (!enabled) {
-      return next();
+      await next();
+      return;
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { RateLimit } = require('koa2-ratelimit');
+    // Loaded on the first limited request, not when rate limiting is off
+    const { RateLimit } = require('koa2-ratelimit') as RateLimitModule;
 
     const path = ctx.path.toLowerCase().replace(/\/+$/, '');
 

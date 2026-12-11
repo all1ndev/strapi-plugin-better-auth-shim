@@ -8,7 +8,7 @@ How it works: [docs/architecture.md](../../docs/architecture.md). Client example
 npm install @all1ndev/strapi-plugin-better-auth-shim
 ```
 
-Needs Strapi `^5.66.0` with `@strapi/plugin-users-permissions`.
+Needs Strapi `^5.66.0` with `@strapi/plugin-users-permissions`, on Node 24. The package is ESM only: Strapi loads it with `require()`, which works for ES modules on Node 24.
 
 ## Setup
 

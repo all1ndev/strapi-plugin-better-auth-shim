@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { Context } from 'koa';
 import type { Core, Data } from '@strapi/types';
-import { buildSessionMetadata } from '@strapi/utils';
 
-import type { Config } from '../config';
-import { BetterAuthError } from './errors';
+import { buildSessionMetadata } from '../strapi.ts';
+import type { Config } from '../config.ts';
+import { BetterAuthError } from './errors.ts';
+import { isNonEmpty } from './strings.ts';
 
 export const PLUGIN_NAME = 'better-auth-shim';
 /** The session manager origin of Users & Permissions: shim sessions are U&P sessions. */
@@ -67,24 +68,72 @@ interface UpSessionsConfig {
   cookie?: { name?: string };
 }
 
+/** A provider in U&P's `grant` store: the admin's Providers settings. */
+export interface GrantProvider {
+  enabled?: boolean;
+  key?: string;
+  secret?: string;
+  callback?: string;
+}
+
+interface UpStores {
+  grant: Partial<Record<string, GrantProvider>>;
+  advanced: { email_confirmation?: boolean };
+  email: {
+    email_confirmation?: {
+      options?: { from?: { name?: string; email?: string }; response_email?: string };
+    };
+  };
+}
+
+export interface UpPermission {
+  action: string;
+}
+
+type ContentApiPermission = Parameters<
+  Core.Strapi['contentAPI']['permissions']['engine']['generateAbility']
+>[0][number];
+
+/** The U&P services the shim calls. */
+interface UpServices {
+  user: {
+    edit: (id: Data.ID, data: Record<string, unknown>) => Promise<UpUser>;
+    validatePassword: (password: string, hash: string) => Promise<boolean>;
+  };
+  providers: {
+    connect: (
+      provider: string,
+      query: unknown,
+      options: { grantResponse: unknown }
+    ) => Promise<UpUser>;
+  };
+  'providers-registry': {
+    add: (name: string, provider: Record<string, unknown>) => void;
+  };
+  permission: {
+    findRolePermissions: (roleId: Data.ID | undefined) => Promise<UpPermission[] | null>;
+    toContentAPIPermission: (permission: UpPermission) => ContentApiPermission;
+  };
+}
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const BCRYPT_MAX_BYTES = 72;
 
-const toIso = (value: unknown) => (value ? new Date(value as string).toISOString() : null);
+const toIso = (value: string | Date | null | undefined) =>
+  value instanceof Date || isNonEmpty(value) ? new Date(value).toISOString() : null;
 
 export const createShim = (strapi: Core.Strapi) => {
   const config = <K extends keyof Config>(key: K): Config[K] =>
-    strapi.plugin(PLUGIN_NAME).config(key) as Config[K];
+    strapi.plugin(PLUGIN_NAME).config<Config[K]>(key);
 
   const sessionManager = () => strapi.sessionManager(SESSION_ORIGIN);
 
-  const upService = <T = any>(name: string): T =>
-    strapi.plugin('users-permissions').service(name) as T;
+  const upService = <K extends keyof UpServices>(name: K) =>
+    strapi.plugin('users-permissions').service<UpServices[K]>(name);
 
-  const upStore = (key: string) =>
-    strapi.store({ type: 'plugin', name: 'users-permissions' }).get({ key }) as Promise<
-      Record<string, any>
-    >;
+  const upStore = async <K extends keyof UpStores>(key: K) =>
+    ((await strapi.store({ type: 'plugin', name: 'users-permissions' }).get({ key })) ?? null) as
+      UpStores[K] | null;
 
   const serverOrigin = () => {
     const url = strapi.config.get<string>('server.url', '');
@@ -103,11 +152,12 @@ export const createShim = (strapi: Core.Strapi) => {
 
   const trustedOrigins = () =>
     [serverOrigin(), ...config('trustedOrigins').map((origin) => new URL(origin).origin)].filter(
-      Boolean
-    ) as string[];
+      (origin) => origin !== null
+    );
 
-  const isTrustedOrigin = (origin: string | undefined | null) => {
-    if (!origin) {
+  /** `origin` is an `Origin` or `Referer` header, `''` when absent. */
+  const isTrustedOrigin = (origin: string) => {
+    if (origin === '') {
       return false;
     }
 
@@ -151,7 +201,7 @@ export const createShim = (strapi: Core.Strapi) => {
   const isCookieRequestAllowed = (ctx: Context) => {
     const origin = ctx.get('origin');
 
-    if (origin) {
+    if (origin !== '') {
       return isTrustedOrigin(origin);
     }
 
@@ -173,10 +223,10 @@ export const createShim = (strapi: Core.Strapi) => {
    */
   const signingKey = () => {
     const secret =
-      strapi.config.get<string>('plugin::users-permissions.jwtSecret') ??
-      strapi.config.get<string>('admin.auth.secret');
+      strapi.config.get<string | undefined>('plugin::users-permissions.jwtSecret') ??
+      strapi.config.get<string | undefined>('admin.auth.secret');
 
-    if (!secret) {
+    if (!isNonEmpty(secret)) {
       throw new Error('better-auth-shim: no users-permissions jwtSecret to sign session tokens');
     }
 
@@ -212,12 +262,11 @@ export const createShim = (strapi: Core.Strapi) => {
   const signLinkToken = (purpose: string, payload: Record<string, unknown>, expiresIn: number) =>
     jwt.sign({ ...payload, purpose }, signingKey(), { algorithm: 'HS256', expiresIn });
 
-  const verifyLinkToken = <T extends Record<string, unknown>>(purpose: string, token: string) => {
+  /** The token's payload, for the caller to check: only its signature and purpose are known. */
+  const verifyLinkToken = (purpose: string, token: string): Record<string, unknown> | null => {
     try {
-      const payload = jwt.verify(token, signingKey(), { algorithms: ['HS256'] }) as T & {
-        purpose?: string;
-      };
-      return payload.purpose === purpose ? payload : null;
+      const payload = jwt.verify(token, signingKey(), { algorithms: ['HS256'] });
+      return typeof payload !== 'string' && payload['purpose'] === purpose ? payload : null;
     } catch {
       return null;
     }
@@ -225,12 +274,12 @@ export const createShim = (strapi: Core.Strapi) => {
 
   const readBearer = (ctx: Context) => {
     const header = ctx.get('authorization');
-    if (!header) {
+    if (header === '') {
       return null;
     }
 
     const [scheme, token, ...rest] = header.trim().split(/\s+/);
-    if (scheme?.toLowerCase() !== 'bearer' || !token || rest.length > 0) {
+    if (scheme?.toLowerCase() !== 'bearer' || !isNonEmpty(token) || rest.length > 0) {
       return null;
     }
 
@@ -242,7 +291,10 @@ export const createShim = (strapi: Core.Strapi) => {
     }
   };
 
-  const readCookie = (ctx: Context) => ctx.cookies.get(config('cookie').name) || null;
+  const readCookie = (ctx: Context) => {
+    const value = ctx.cookies.get(config('cookie').name);
+    return isNonEmpty(value) ? value : null;
+  };
 
   /* ------------------------------------------------------------------------------------------- *
    * Sessions
@@ -251,15 +303,16 @@ export const createShim = (strapi: Core.Strapi) => {
   const sessions = () => strapi.db.query(SESSION_UID);
 
   const isLive = (stored: StoredSession | null, now = Date.now()): stored is StoredSession =>
-    Boolean(
-      stored &&
-      stored.status === 'active' &&
-      new Date(stored.expiresAt).getTime() > now &&
-      (!stored.absoluteExpiresAt || new Date(stored.absoluteExpiresAt).getTime() > now)
-    );
+    stored?.status === 'active' &&
+    new Date(stored.expiresAt).getTime() > now &&
+    (stored.absoluteExpiresAt === undefined ||
+      stored.absoluteExpiresAt === null ||
+      new Date(stored.absoluteExpiresAt).getTime() > now);
 
-  const findStoredSession = async (sessionId: string): Promise<StoredSession | null> =>
-    sessions().findOne({ where: { sessionId, origin: SESSION_ORIGIN } });
+  const findStoredSession = async (sessionId: string) =>
+    (await sessions().findOne({
+      where: { sessionId, origin: SESSION_ORIGIN },
+    })) as StoredSession | null;
 
   /**
    * Better Auth's sliding expiry: a session used `updateAge` after its last extension lives
@@ -282,7 +335,7 @@ export const createShim = (strapi: Core.Strapi) => {
 
   const verifyToken = async (token: string, { extend = true } = {}) => {
     const sessionId = parseToken(token);
-    if (!sessionId) {
+    if (sessionId === null) {
       return null;
     }
 
@@ -294,9 +347,11 @@ export const createShim = (strapi: Core.Strapi) => {
     return extend ? slide(stored) : { stored, refreshed: false };
   };
 
-  const findUser = async (id: Data.ID | string): Promise<UpUser | null> => {
+  const findUser = async (id: Data.ID | string) => {
     const where = { id: Number(id) || id };
-    return strapi.db.query(USER_UID).findOne({ where, populate: ['role'] });
+    return (await strapi.db
+      .query(USER_UID)
+      .findOne({ where, populate: ['role'] })) as UpUser | null;
   };
 
   /**
@@ -304,12 +359,12 @@ export const createShim = (strapi: Core.Strapi) => {
    * users not while email confirmation is on.
    */
   const userRefusal = async (user: UpUser) => {
-    if (user.blocked) {
+    if (user.blocked === true) {
       return 'BANNED_USER' as const;
     }
 
     const advanced = await upStore('advanced');
-    if (advanced?.email_confirmation && user.confirmed !== true) {
+    if (advanced?.email_confirmation === true && user.confirmed !== true) {
       return 'EMAIL_NOT_VERIFIED' as const;
     }
 
@@ -326,7 +381,7 @@ export const createShim = (strapi: Core.Strapi) => {
     }
 
     const user = await findUser(verified.stored.userId);
-    if (!user || (await userRefusal(user))) {
+    if (!user || (await userRefusal(user)) !== null) {
       return null;
     }
 
@@ -343,12 +398,12 @@ export const createShim = (strapi: Core.Strapi) => {
   /** The session of a request: the Bearer token decides alone when there is one. */
   const resolveSession = async (ctx: Context): Promise<ShimSession | null> => {
     const bearer = readBearer(ctx);
-    if (bearer) {
+    if (bearer !== null) {
       return resolveToken(bearer, 'header');
     }
 
     const cookie = readCookie(ctx);
-    if (!cookie || !isCookieRequestAllowed(ctx)) {
+    if (cookie === null || !isCookieRequestAllowed(ctx)) {
       return null;
     }
 
@@ -372,7 +427,7 @@ export const createShim = (strapi: Core.Strapi) => {
     return { token: signToken(sessionId), sessionId };
   };
 
-  const revokeSession = (userId: Data.ID | string, sessionId: string) =>
+  const revokeSession = async (userId: Data.ID | string, sessionId: string) =>
     sessionManager().revokeSessionById(String(userId), sessionId);
 
   const listLiveSessions = async (userId: Data.ID | string) => {
@@ -386,7 +441,7 @@ export const createShim = (strapi: Core.Strapi) => {
     await Promise.all(
       stored
         .filter((session) => session.sessionId !== keep)
-        .map((session) => revokeSession(userId, session.sessionId))
+        .map(async (session) => revokeSession(userId, session.sessionId))
     );
   };
 
@@ -399,7 +454,7 @@ export const createShim = (strapi: Core.Strapi) => {
 
     return {
       httpOnly: true,
-      secure: cookie.secure ?? process.env.NODE_ENV === 'production',
+      secure: cookie.secure ?? process.env['NODE_ENV'] === 'production',
       sameSite: cookie.sameSite,
       path: cookie.path,
       domain: cookie.domain,
@@ -433,13 +488,18 @@ export const createShim = (strapi: Core.Strapi) => {
   /** After a sliding extension: the cookie gets the new expiry, the token stays the same. */
   const sendRefreshedSession = (ctx: Context, session: ShimSession) => {
     if (session.refreshed) {
-      sendToken(ctx, session.token, { persistent: !session.stored.metadata?.dontRememberMe });
+      sendToken(ctx, session.token, {
+        persistent: session.stored.metadata?.['dontRememberMe'] !== true,
+      });
     }
   };
 
   const clearToken = (ctx: Context) => {
-    const { maxAge: _maxAge, ...options } = cookieOptions();
-    ctx.cookies.set(config('cookie').name, '', { ...options, expires: new Date(0) });
+    ctx.cookies.set(config('cookie').name, '', {
+      ...cookieOptions(),
+      maxAge: undefined,
+      expires: new Date(0),
+    });
   };
 
   /**
@@ -452,8 +512,8 @@ export const createShim = (strapi: Core.Strapi) => {
     let token = body && typeof body.refreshToken === 'string' ? body.refreshToken : null;
 
     const cookieName =
-      (strapi.config.get('plugin::users-permissions.sessions') as UpSessionsConfig | undefined)
-        ?.cookie?.name || 'strapi_up_refresh';
+      strapi.config.get<UpSessionsConfig | undefined>('plugin::users-permissions.sessions')?.cookie
+        ?.name ?? 'strapi_up_refresh';
     const cookies = ([] as string[]).concat(ctx.response.headers['set-cookie'] ?? []).map(String);
     const others = cookies.filter((cookie) => {
       // Its signature cookie (`<name>.sig`) goes with it.
@@ -463,7 +523,10 @@ export const createShim = (strapi: Core.Strapi) => {
       if (!cookie.startsWith(`${cookieName}=`)) {
         return true;
       }
-      token = cookie.slice(cookieName.length + 1).split(';')[0] || token;
+      const value = cookie.slice(cookieName.length + 1).split(';')[0];
+      if (isNonEmpty(value)) {
+        token = value;
+      }
       return false;
     });
 
@@ -474,7 +537,7 @@ export const createShim = (strapi: Core.Strapi) => {
       }
     }
 
-    if (token) {
+    if (isNonEmpty(token)) {
       const result = await sessionManager().validateRefreshToken(token);
       if (result.isValid && result.userId && result.sessionId) {
         await revokeSession(result.userId, result.sessionId);
@@ -490,17 +553,18 @@ export const createShim = (strapi: Core.Strapi) => {
     html: string;
   }) => {
     const templates = await upStore('email');
-    const from = templates?.email_confirmation?.options?.from as
-      { name?: string; email?: string } | undefined;
-    const replyTo = templates?.email_confirmation?.options?.response_email as string | undefined;
+    const from = templates?.email_confirmation?.options?.from;
+    const replyTo = templates?.email_confirmation?.options?.response_email;
 
     await strapi
       .plugin('email')
-      .service('email')
+      .service<{ send: (message: Record<string, unknown>) => Promise<void> }>('email')
       .send({
         ...message,
-        ...(from?.email ? { from: from.name ? `${from.name} <${from.email}>` : from.email } : {}),
-        ...(replyTo ? { replyTo } : {}),
+        ...(isNonEmpty(from?.email)
+          ? { from: isNonEmpty(from.name) ? `${from.name} <${from.email}>` : from.email }
+          : {}),
+        ...(isNonEmpty(replyTo) ? { replyTo } : {}),
       });
   };
 
@@ -526,8 +590,9 @@ export const createShim = (strapi: Core.Strapi) => {
       throw new BetterAuthError(400, 'PASSWORD_TOO_LONG', 'Password too long');
     }
 
-    const rules = strapi.config.get('plugin::users-permissions.validationRules') as
-      { validatePassword?: (password: string) => boolean | Promise<boolean> } | undefined;
+    const rules = strapi.config.get<
+      { validatePassword?: (password: string) => boolean | Promise<boolean> } | undefined
+    >('plugin::users-permissions.validationRules');
 
     if (typeof rules?.validatePassword === 'function') {
       let valid = false;
@@ -545,11 +610,10 @@ export const createShim = (strapi: Core.Strapi) => {
   };
 
   const checkPassword = async (user: UpUser, password: string) =>
-    Boolean(user.password) &&
-    (await upService('user').validatePassword(password, user.password as string));
+    isNonEmpty(user.password) && upService('user').validatePassword(password, user.password);
 
   /** Through the Document Service, which hashes it, as U&P's `user.edit` does. */
-  const setPassword = (user: UpUser, password: string, extra: Record<string, unknown> = {}) =>
+  const setPassword = async (user: UpUser, password: string, extra: Record<string, unknown> = {}) =>
     upService('user').edit(user.id, { password, ...extra });
 
   /* ------------------------------------------------------------------------------------------- *
@@ -580,7 +644,7 @@ export const createShim = (strapi: Core.Strapi) => {
       createdAt: toIso(stored.createdAt),
       updatedAt: toIso(stored.updatedAt ?? stored.createdAt),
       ipAddress: null,
-      userAgent: typeof metadata.deviceName === 'string' ? metadata.deviceName : null,
+      userAgent: typeof metadata['deviceName'] === 'string' ? metadata['deviceName'] : null,
     };
   };
 

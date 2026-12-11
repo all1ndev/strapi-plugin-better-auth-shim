@@ -1,7 +1,7 @@
 import type { Context } from 'koa';
 import type { Core } from '@strapi/types';
 
-import { createShim, ROLE_UID, type UpRole } from '../utils/shim';
+import { createShim, ROLE_UID, type UpPermission, type UpRole } from '../utils/shim.ts';
 
 export default ({ strapi }: { strapi: Core.Strapi }) => {
   const shim = createShim(strapi);
@@ -15,11 +15,13 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     async me(ctx: Context) {
       const session = await shim.resolveSession(ctx);
 
-      const role: UpRole | null = session
+      const role = session
         ? (session.user.role ?? null)
-        : await strapi.db.query(ROLE_UID).findOne({ where: { type: 'public' } });
+        : ((await strapi.db
+            .query(ROLE_UID)
+            .findOne({ where: { type: 'public' } })) as UpRole | null);
 
-      const permissions: Array<{ action: string }> = role
+      const permissions: UpPermission[] = role
         ? ((await shim.upService('permission').findRolePermissions(role.id)) ?? [])
         : [];
 

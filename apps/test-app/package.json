@@ -19,6 +19,6 @@
     "styled-components": "6.7.0"
   },
   "engines": {
-    "node": ">=22.0.0 <=24.x.x"
+    "node": ">=24.0.0 <=24.x.x"
   }
 }

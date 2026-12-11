@@ -7,10 +7,19 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
-import { pickPort, startTestApp, type Response, type TestApp } from './helpers/test-app';
+import { parseSetCookie } from './helpers/cookies';
+import { anyString, must, stringMatching } from './helpers/expect';
+import {
+  pickPort,
+  startTestApp,
+  type Body,
+  type RequestOptions,
+  type Response,
+  type TestApp,
+} from './helpers/test-app';
 
 const PORT = pickPort();
-const SERVER_URL = `http://127.0.0.1:${PORT}`;
+const SERVER_URL = `http://127.0.0.1:${String(PORT)}`;
 const APP_ORIGIN = 'http://app.test';
 const COOKIE = 'strapi.session_token';
 const USER_UID = 'plugin::users-permissions.user';
@@ -20,7 +29,7 @@ interface StoredUser {
   confirmationToken: string | null;
 }
 
-const findUser = (email: string) =>
+const findUser = async (email: string) =>
   app.control<StoredUser>('queryDb', {
     uid: USER_UID,
     method: 'findOne',
@@ -43,16 +52,10 @@ const createJar = () => {
   const cookies = new Map<string, string>();
 
   return {
-    store(res: Response) {
+    store(res: Response<unknown>) {
       for (const cookie of res.headers.getSetCookie()) {
-        const [pair, ...attributes] = cookie.split(';');
-        const index = pair.indexOf('=');
-        const name = pair.slice(0, index).trim();
-        const value = pair.slice(index + 1).trim();
-        const expired = attributes.some((attribute) =>
-          /expires=thu, 01 jan 1970/i.test(attribute.trim())
-        );
-        if (expired || value === '') {
+        const { name, value, deleted } = parseSetCookie(cookie);
+        if (deleted) {
           cookies.delete(name);
         } else {
           cookies.set(name, value);
@@ -64,25 +67,22 @@ const createJar = () => {
   };
 };
 
-const sessionCookie = (res: Response) =>
+const sessionCookie = (res: Response<unknown>) =>
   res.headers.getSetCookie().find((cookie) => cookie.startsWith(`${COOKIE}=`));
 
-const auth = (
+const auth = async <T = Body>(
   route: string,
-  {
-    body,
-    token,
-    headers,
-  }: { body?: unknown; token?: string; headers?: Record<string, string> } = {}
-) => app.request(`/api/better-auth${route}`, { body, token, headers });
+  { body, token, headers }: Omit<RequestOptions, 'method'> = {}
+) => app.request<T>(`/api/better-auth${route}`, { body, token, headers });
 
 const signIn = async (email: string, password: string) => {
   const res = await auth('/sign-in/email', { body: { email, password } });
   expect(res.status).toBe(200);
-  return res.body.token as string;
+  return must(res.body.token, 'session token');
 };
 
-const setAdvancedSettings = (values: Record<string, unknown>) => app.control('setAdvanced', values);
+const setAdvancedSettings = async (values: Record<string, unknown>) =>
+  app.control('setAdvanced', values);
 
 /* ---------------------------------------------------------------------------------------------- */
 
@@ -109,7 +109,10 @@ beforeAll(async () => {
   });
 });
 
-afterAll(() => app?.stop());
+afterAll(async () => {
+  // Unset when the app failed to start
+  await (app as TestApp | undefined)?.stop();
+});
 
 describe('email and password', () => {
   test('sign-up returns a session token in the body, the set-auth-token header and the cookie', async () => {
@@ -121,12 +124,12 @@ describe('email and password', () => {
     expect(res.body.token).toEqual(expect.any(String));
     expect(res.headers.get('set-auth-token')).toBe(res.body.token);
     expect(res.headers.get('access-control-expose-headers')).toMatch(/set-auth-token/);
-    expect(sessionCookie(res)).toContain(`${COOKIE}=${res.body.token}`);
+    expect(sessionCookie(res)).toContain(`${COOKIE}=${must(res.body.token)}`);
     expect(sessionCookie(res)?.toLowerCase()).toContain('httponly');
     expect(res.headers.getSetCookie().join('\n')).not.toMatch(/strapi_up_refresh/);
 
     expect(res.body.user).toMatchObject({
-      id: expect.stringMatching(/^[a-z0-9]{24,}$/),
+      id: stringMatching(/^[a-z0-9]{24,}$/),
       email: 'bob@example.com',
       // U&P's username is the name
       name: 'Bob',
@@ -140,19 +143,19 @@ describe('email and password', () => {
       body: { name: 'bob', email: 'bob2@example.com', password: 'Bob12345' },
     });
     expect(taken.status).toBe(200);
-    expect(taken.body.user.name).toBe('bob2@example.com');
+    expect(taken.body.user?.name).toBe('bob2@example.com');
 
     const short = await auth('/sign-up/email', {
       body: { name: ' Bo ', email: 'bo@example.com', password: 'Bo123456' },
     });
     expect(short.status).toBe(200);
-    expect(short.body.user.name).toBe('bo@example.com');
+    expect(short.body.user?.name).toBe('bo@example.com');
 
     const explicit = await auth('/sign-up/email', {
       body: { name: 'Robert', username: 'rob', email: 'rob@example.com', password: 'Rob12345' },
     });
     expect(explicit.status).toBe(200);
-    expect(explicit.body.user.name).toBe('rob');
+    expect(explicit.body.user?.name).toBe('rob');
   });
 
   test('sign-up with a taken email is refused', async () => {
@@ -161,7 +164,7 @@ describe('email and password', () => {
     });
 
     expect(res.status).toBe(422);
-    expect(res.body).toEqual({ code: 'USER_ALREADY_EXISTS', message: expect.any(String) });
+    expect(res.body).toEqual({ code: 'USER_ALREADY_EXISTS', message: anyString });
   });
 
   test('sign-in with a wrong password answers 401 INVALID_EMAIL_OR_PASSWORD', async () => {
@@ -180,14 +183,14 @@ describe('email and password', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ redirect: false, user: { email: ALICE.email } });
 
-    const session = await auth('/get-session', { token: res.body.token });
+    const session = await auth('/get-session', { token: must(res.body.token) });
 
     expect(session.status).toBe(200);
     expect(session.body.user).toEqual(res.body.user);
     expect(session.body.session).toMatchObject({
       token: res.body.token,
-      userId: res.body.user.id,
-      expiresAt: expect.any(String),
+      userId: res.body.user?.id,
+      expiresAt: anyString,
     });
   });
 
@@ -205,13 +208,13 @@ describe('email and password', () => {
     });
     expect(login.status).toBe(200);
     // In the body, or in U&P's httpOnly cookie
-    const refreshToken: string =
-      login.body.refreshToken ??
-      login.headers
-        .getSetCookie()
-        .find((cookie) => cookie.startsWith('strapi_up_refresh='))
-        ?.split(';')[0]
-        .slice('strapi_up_refresh='.length);
+    const refreshCookie = login.headers
+      .getSetCookie()
+      .find((cookie) => cookie.startsWith('strapi_up_refresh='));
+    const refreshToken = must(
+      login.body.refreshToken ?? refreshCookie?.split(';')[0]?.slice('strapi_up_refresh='.length),
+      'refresh token'
+    );
     expect(refreshToken).toEqual(expect.any(String));
 
     expect((await auth('/get-session', { token: login.body.jwt })).body).toBeNull();
@@ -222,7 +225,7 @@ describe('email and password', () => {
 
   test('a tampered token is refused', async () => {
     const token = await signIn(ALICE.email, ALICE.password);
-    const [id] = token.split('.');
+    const id = must(token.split('.')[0]);
 
     expect((await auth('/get-session', { token: `${id}.forged` })).body).toBeNull();
     expect((await auth('/get-session', { token: id })).body).toBeNull();
@@ -233,7 +236,7 @@ describe('email and password', () => {
       body: { username: ALICE.username, password: ALICE.password },
     });
     expect(res.status).toBe(200);
-    expect(res.body.user.email).toBe(ALICE.email);
+    expect(res.body.user?.email).toBe(ALICE.email);
 
     const wrong = await auth('/sign-in/username', {
       body: { username: ALICE.username, password: 'wrong-password' },
@@ -327,26 +330,30 @@ describe('content API', () => {
   });
 });
 
+interface PermissionsBody {
+  data: { roles: unknown; routes: unknown };
+}
+
 describe('permissions/me', () => {
   test('returns the role of the user and the actions it allows', async () => {
     const token = await signIn(ALICE.email, ALICE.password);
 
-    const res = await app.request('/api/end-users/permissions/me', { token });
+    const res = await app.request<PermissionsBody>('/api/end-users/permissions/me', { token });
 
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(res.body.data.roles).toEqual([
-      { documentId: expect.any(String), name: 'Authenticated', type: 'authenticated' },
+      { documentId: anyString, name: 'Authenticated', type: 'authenticated' },
     ]);
     expect(res.body.data.routes).toContain('api::article.article.find');
   });
 
   test('returns the Public role without a session', async () => {
-    const res = await app.request('/api/end-users/permissions/me');
+    const res = await app.request<PermissionsBody>('/api/end-users/permissions/me');
 
     expect(res.status).toBe(200);
     expect(res.body.data.roles).toEqual([
-      { documentId: expect.any(String), name: 'Public', type: 'public' },
+      { documentId: anyString, name: 'Public', type: 'public' },
     ]);
     expect(res.body.data.routes).not.toContain('api::article.article.find');
   });
@@ -365,14 +372,14 @@ describe('sessions', () => {
     const second = await signIn(CAROL.email, CAROL.password);
     const third = await signIn(CAROL.email, CAROL.password);
 
-    const list = await auth('/list-sessions', { token: first });
+    const list = await auth<{ token: string }[]>('/list-sessions', { token: first });
     expect(list.status).toBe(200);
     // The sign-up session and the three sign-ins
     expect(list.body).toHaveLength(4);
     // A session id, not a credential
-    expect(list.body.map((entry: { token: string }) => entry.token)).not.toContain(second);
+    expect(list.body.map((entry) => entry.token)).not.toContain(second);
 
-    const secondId = (await auth('/get-session', { token: second })).body.session.id;
+    const secondId = must((await auth('/get-session', { token: second })).body.session?.id);
     const revoke = await auth('/revoke-session', { token: first, body: { token: secondId } });
     expect(revoke.status).toBe(200);
     expect((await auth('/get-session', { token: second })).body).toBeNull();
@@ -408,7 +415,7 @@ describe('session expiry', () => {
   const SESSION_UID = 'admin::session';
   const DAY = 24 * 60 * 60 * 1000;
 
-  const setExpiry = (sessionId: string, expiresAt: Date) =>
+  const setExpiry = async (sessionId: string, expiresAt: Date) =>
     app.control('queryDb', {
       uid: SESSION_UID,
       method: 'update',
@@ -416,19 +423,17 @@ describe('session expiry', () => {
     });
 
   const readExpiry = async (sessionId: string) => {
-    const row = (await app.control('queryDb', {
+    const row = await app.control<{ expiresAt: string }>('queryDb', {
       uid: SESSION_UID,
       method: 'findOne',
       params: { where: { sessionId } },
-    })) as {
-      expiresAt: string;
-    };
+    });
     return new Date(row.expiresAt).getTime();
   };
 
   test('a session lives 7 days and slides once a day, keeping its token', async () => {
     const token = await signIn(ALICE.email, ALICE.password);
-    const sessionId = token.split('.')[0];
+    const sessionId = must(token.split('.')[0]);
 
     const issued = await readExpiry(sessionId);
     expect(issued - Date.now()).toBeGreaterThan(7 * DAY - 60_000);
@@ -436,21 +441,21 @@ describe('session expiry', () => {
 
     // Used within a day of its last extension: unchanged
     const fresh = await auth('/get-session', { token });
-    expect(fresh.body.session.id).toBe(sessionId);
+    expect(fresh.body.session?.id).toBe(sessionId);
     expect(sessionCookie(fresh)).toBeUndefined();
     expect(await readExpiry(sessionId)).toBe(issued);
 
     // Last extended two days ago: pushed back to 7 days, same token, cookie renewed
     await setExpiry(sessionId, new Date(Date.now() + 5 * DAY));
     const slid = await auth('/get-session', { token });
-    expect(slid.body.session.token).toBe(token);
+    expect(slid.body.session?.token).toBe(token);
     expect(await readExpiry(sessionId)).toBeGreaterThan(Date.now() + 7 * DAY - 60_000);
     expect(sessionCookie(slid)).toContain(`${COOKIE}=${token}`);
   });
 
   test('an expired session is refused', async () => {
     const token = await signIn(ALICE.email, ALICE.password);
-    await setExpiry(token.split('.')[0], new Date(Date.now() - 1000));
+    await setExpiry(must(token.split('.')[0]), new Date(Date.now() - 1000));
 
     expect((await auth('/get-session', { token })).body).toBeNull();
     expect((await app.request('/api/articles', { token })).status).toBe(401);
@@ -464,7 +469,7 @@ describe('update-user', () => {
   beforeAll(async () => {
     const res = await auth('/sign-up/email', { body: { name: 'Grace', ...GRACE } });
     expect(res.status).toBe(200);
-    token = res.body.token;
+    token = must(res.body.token);
   });
 
   test('name sets the U&P username', async () => {
@@ -521,7 +526,7 @@ describe('passwords', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.token).toBeNull();
-    expect(res.body.user.email).toBe(DAVE.email);
+    expect(res.body.user?.email).toBe(DAVE.email);
     expect((await auth('/get-session', { token })).body).not.toBeNull();
     expect((await auth('/get-session', { token: other })).body).not.toBeNull();
 
@@ -542,7 +547,7 @@ describe('passwords', () => {
     expect(res.headers.get('set-auth-token')).toBe(res.body.token);
     expect((await auth('/get-session', { token })).body).toBeNull();
     expect((await auth('/get-session', { token: other })).body).toBeNull();
-    expect((await auth('/list-sessions', { token: res.body.token })).body).toHaveLength(1);
+    expect((await auth('/list-sessions', { token: must(res.body.token) })).body).toHaveLength(1);
 
     DAVE.password = 'Dave13579';
   });
@@ -608,19 +613,16 @@ describe('change-email', () => {
   let token: string;
 
   const lastLink = async () => {
-    const sent = (await app.control('sentEmails')) as Array<{
-      to: string;
-      text: string;
-    }>;
-    const message = sent.at(-1)!;
-    const link = new URL(message.text.match(/https?:\/\/\S+/)![0]);
+    const sent = await app.control<{ to: string; text: string }[]>('sentEmails');
+    const message = must(sent.at(-1), 'email');
+    const link = new URL(must(/https?:\/\/\S+/.exec(message.text), 'link')[0]);
     return { to: message.to, path: `${link.pathname}${link.search}` };
   };
 
   beforeAll(async () => {
     const res = await auth('/sign-up/email', { body: { name: 'Heidi', ...HEIDI } });
     expect(res.status).toBe(200);
-    token = res.body.token;
+    token = must(res.body.token);
   });
 
   test('sends a link to the new address and changes the email when it is opened', async () => {
@@ -632,7 +634,7 @@ describe('change-email', () => {
     expect(res.body).toEqual({ status: true });
 
     // Nothing changes before the link is opened
-    expect((await auth('/get-session', { token })).body.user.email).toBe(HEIDI.email);
+    expect((await auth('/get-session', { token })).body.user?.email).toBe(HEIDI.email);
 
     const link = await lastLink();
     expect(link.to).toBe('heidi.new@example.com');
@@ -667,10 +669,13 @@ describe('change-email', () => {
     expect(same.status).toBe(400);
     expect(same.body.code).toBe('EMAIL_IS_THE_SAME');
 
-    const forged = jwt.sign(
-      { purpose: 'change-email', sub: 'x', email: 'a', updateTo: 'b' },
-      'nope'
-    );
+    const payload: jwt.JwtPayload = {
+      purpose: 'change-email',
+      sub: 'x',
+      email: 'a',
+      updateTo: 'b',
+    };
+    const forged = jwt.sign(payload, 'nope');
     expect((await auth(`/verify-email?token=${forged}`)).status).toBe(401);
   });
 });
@@ -691,7 +696,7 @@ describe('email verification', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.token).toBeNull();
-    expect(res.body.user.emailVerified).toBe(false);
+    expect(res.body.user?.emailVerified).toBe(false);
     expect(sessionCookie(res)).toBeUndefined();
 
     const signIn = await auth('/sign-in/email', { body: ERIN });
@@ -700,13 +705,13 @@ describe('email verification', () => {
   });
 
   test('send-verification-email sends U&P confirmation email', async () => {
-    const before = (await app.control('sentEmails')) as unknown[];
+    const before = await app.control<unknown[]>('sentEmails');
 
     const res = await auth('/send-verification-email', { body: { email: ERIN.email } });
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: true });
-    const after = (await app.control('sentEmails')) as Array<{ to: string }>;
+    const after = await app.control<{ to: string }[]>('sentEmails');
     expect(after).toHaveLength(before.length + 1);
     expect(after.at(-1)?.to).toBe(ERIN.email);
   });
@@ -715,11 +720,11 @@ describe('email verification', () => {
     const user = await findUser(ERIN.email);
 
     const untrusted = await auth(
-      `/verify-email?token=${user.confirmationToken}&callbackURL=${encodeURIComponent('http://evil.test/')}`
+      `/verify-email?token=${must(user.confirmationToken)}&callbackURL=${encodeURIComponent('http://evil.test/')}`
     );
     // An untrusted callbackURL is ignored: no redirect
     expect(untrusted.status).toBe(200);
-    expect(untrusted.body.user.emailVerified).toBe(true);
+    expect(untrusted.body.user?.emailVerified).toBe(true);
 
     const res = await auth('/sign-in/email', { body: ERIN });
     expect(res.status).toBe(200);
@@ -736,7 +741,7 @@ describe('email verification', () => {
 describe('social sign-in', () => {
   const CALLBACK = `${SERVER_URL}/api/better-auth/callback/github`;
 
-  const configureGithub = (callback: string) =>
+  const configureGithub = async (callback: string) =>
     app.control('setProvider', {
       name: 'github',
       values: { enabled: true, key: 'id', secret: 'secret', callback },
@@ -773,7 +778,7 @@ describe('social sign-in', () => {
     const res = await auth('/callback/github');
 
     expect(res.status).toBe(302);
-    const location = new URL(res.headers.get('location')!);
+    const location = new URL(must(res.headers.get('location')));
     expect(location.searchParams.get('error')).toBe('state_mismatch');
   });
 
@@ -800,29 +805,28 @@ describe('social sign-in', () => {
     expect(start.body.redirect).toBe(true);
     expect(start.body.url).toMatch(new RegExp(`^${SERVER_URL}/api/better-auth/social/github\\?`));
 
-    const toConnect = await follow(start.body.url);
+    const toConnect = await follow(must(start.body.url));
     expect(toConnect.status).toBe(302);
     expect(toConnect.headers.get('location')).toBe('/api/connect/github');
 
-    const toGithub = await follow(toConnect.headers.get('location')!);
+    const toGithub = await follow(must(toConnect.headers.get('location')));
     expect(toGithub.status).toBe(302);
-    const authorize = new URL(toGithub.headers.get('location')!);
+    const authorize = new URL(must(toGithub.headers.get('location')));
     expect(authorize.host).toBe('github.com');
 
     // GitHub sends the browser back with a code; the token exchange and profile are faked
     const toShim = await follow(
-      `/api/connect/github/callback?code=code&state=${authorize.searchParams.get('state')}`
+      `/api/connect/github/callback?code=code&state=${must(authorize.searchParams.get('state'))}`
     );
     expect(toShim.status).toBe(302);
     expect(toShim.headers.get('location')).toMatch(new RegExp(`^${CALLBACK}`));
 
-    const toApp = await follow(toShim.headers.get('location')!);
+    const toApp = await follow(must(toShim.headers.get('location')));
     expect(toApp.status).toBe(302);
     // A new user: newUserCallbackURL
     expect(toApp.headers.get('location')).toBe(`${APP_ORIGIN}/welcome`);
 
-    const token = jar.get(COOKIE);
-    expect(token).toEqual(expect.any(String));
+    const token = must(jar.get(COOKIE), 'session cookie');
 
     const session = await auth('/get-session', {
       headers: { cookie: `${COOKIE}=${token}`, origin: APP_ORIGIN },
@@ -843,7 +847,7 @@ describe('sign in with Apple', () => {
   };
 
   /** Apple's form POST: from Apple's site, so without the browser's cookies. */
-  const applePost = (form: Record<string, string>) =>
+  const applePost = async (form: Record<string, string>) =>
     fetch(`${app.baseUrl}/api/better-auth/callback/apple`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -857,13 +861,13 @@ describe('sign in with Apple', () => {
     });
     expect(res.status).toBe(200);
 
-    const toApple = await follow(res.body.url);
+    const toApple = await follow(must(res.body.url));
     expect(toApple.status).toBe(302);
-    return new URL(toApple.headers.get('location')!);
+    return new URL(must(toApple.headers.get('location')));
   };
 
   beforeAll(async () => {
-    const providers = await app.control<Record<string, unknown>>('getProviders');
+    const providers = await app.control<{ apple?: unknown }>('getProviders');
     // The shim registers Apple in U&P's providers
     expect(providers.apple).toMatchObject({ enabled: false, icon: 'apple' });
 
@@ -893,24 +897,24 @@ describe('sign in with Apple', () => {
 
     const posted = await applePost({
       code: 'apple-code',
-      state: authorize.searchParams.get('state')!,
+      state: must(authorize.searchParams.get('state')),
     });
     expect(posted.status).toBe(303);
 
-    const toApp = await follow(posted.headers.get('location')!);
+    const toApp = await follow(must(posted.headers.get('location')));
     expect(toApp.status).toBe(302);
     expect(toApp.headers.get('location')).toBe(`${APP_ORIGIN}/dashboard`);
 
     const session = await auth('/get-session', {
-      headers: { cookie: `${COOKIE}=${jar.get(COOKIE)}`, origin: APP_ORIGIN },
+      headers: { cookie: `${COOKIE}=${must(jar.get(COOKIE))}`, origin: APP_ORIGIN },
     });
-    expect(session.body.user.email).toBe('ivan@privaterelay.appleid.com');
+    expect(session.body.user?.email).toBe('ivan@privaterelay.appleid.com');
 
     // The client secret is an ES256 JWT signed with the configured key
-    const requests = (await app.control('appleTokenRequests')) as Array<Record<string, string>>;
-    const { client_secret: secret, code } = requests.at(-1)!;
+    const requests = await app.control<Record<string, string>[]>('appleTokenRequests');
+    const { client_secret: secret, code } = must(requests.at(-1), 'token request');
     expect(code).toBe('apple-code');
-    const decoded = jwt.verify(secret, appleSigningKey.publicKey, {
+    const decoded = jwt.verify(must(secret, 'client secret'), appleSigningKey.publicKey, {
       algorithms: ['ES256'],
       issuer: APPLE_TEAM_ID,
       audience: 'https://appleid.apple.com',
@@ -929,11 +933,11 @@ describe('sign in with Apple', () => {
 
     const posted = await applePost({
       code: 'apple-code',
-      state: authorize.searchParams.get('state')!,
+      state: must(authorize.searchParams.get('state')),
     });
-    const toApp = await follow(posted.headers.get('location')!);
+    const toApp = await follow(must(posted.headers.get('location')));
 
-    const location = new URL(toApp.headers.get('location')!);
+    const location = new URL(must(toApp.headers.get('location')));
     expect(location.searchParams.get('error')).toBe('oauth_error');
     expect(location.searchParams.get('error_description')).toMatch(/nonce/);
   });
@@ -942,9 +946,9 @@ describe('sign in with Apple', () => {
     await start();
 
     const posted = await applePost({ code: 'apple-code', state: 'forged' });
-    const toApp = await follow(posted.headers.get('location')!);
+    const toApp = await follow(must(posted.headers.get('location')));
 
-    expect(new URL(toApp.headers.get('location')!).searchParams.get('error')).toBe(
+    expect(new URL(must(toApp.headers.get('location'))).searchParams.get('error')).toBe(
       'state_mismatch'
     );
   });

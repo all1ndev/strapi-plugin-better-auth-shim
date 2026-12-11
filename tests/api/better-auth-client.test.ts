@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { createAuthClient } from 'better-auth/client';
 import { usernameClient } from 'better-auth/client/plugins';
 
+import { parseSetCookie } from './helpers/cookies';
+import { must } from './helpers/expect';
 import { startTestApp, type TestApp } from './helpers/test-app';
 
 let app: TestApp;
@@ -31,12 +33,8 @@ const createBrowser = (origin = APP_ORIGIN) => {
     const res = await fetch(input, { ...init, headers, redirect: 'manual' });
 
     for (const cookie of res.headers.getSetCookie()) {
-      const [pair, ...attributes] = cookie.split(';');
-      const index = pair.indexOf('=');
-      const name = pair.slice(0, index).trim();
-      const value = pair.slice(index + 1).trim();
-      const expired = attributes.some((attribute) => /expires=thu, 01 jan 1970/i.test(attribute));
-      if (expired || value === '') {
+      const { name, value, deleted } = parseSetCookie(cookie);
+      if (deleted) {
         cookies.delete(name);
       } else {
         cookies.set(name, value);
@@ -66,7 +64,7 @@ const createClient = () => {
       auth: { type: 'Bearer', token: () => token ?? undefined },
       onSuccess(context) {
         const issued = context.response.headers.get('set-auth-token');
-        if (issued) {
+        if (issued !== null && issued !== '') {
           token = issued;
         }
       },
@@ -86,7 +84,10 @@ beforeAll(async () => {
   });
 });
 
-afterAll(() => app?.stop());
+afterAll(async () => {
+  // Unset when the app failed to start
+  await (app as TestApp | undefined)?.stop();
+});
 
 describe('better-auth/client in Bearer mode', () => {
   const credentials = { name: 'Frank', email: 'frank@example.com', password: 'Frank1234' };
@@ -104,7 +105,7 @@ describe('better-auth/client in Bearer mode', () => {
     expect(session.data?.user.id).toBe(signUp.data?.user.id);
     expect(session.data?.session.userId).toBe(signUp.data?.user.id);
 
-    const articles = await app.request('/api/articles', { token: token()! });
+    const articles = await app.request('/api/articles', { token: must(token(), 'session token') });
     expect(articles.status).toBe(200);
   });
 
@@ -178,7 +179,7 @@ describe('better-auth/client in Bearer mode', () => {
   test('signOut ends the session', async () => {
     const { client, token } = createClient();
     expect((await client.signIn.email(credentials)).error).toBeNull();
-    const issued = token()!;
+    const issued = must(token(), 'session token');
 
     expect((await client.signOut()).error).toBeNull();
 

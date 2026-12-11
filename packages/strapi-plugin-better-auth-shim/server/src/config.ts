@@ -1,4 +1,4 @@
-import type { AppleConfig } from './utils/apple';
+import type { AppleConfig } from './utils/apple.ts';
 
 export interface CookieConfig {
   /** Same name as the upstream end-users plugin. */
@@ -77,14 +77,13 @@ export default {
 
     config.trustedOrigins.forEach((origin) => {
       try {
-        // eslint-disable-next-line no-new
         new URL(origin);
       } catch {
         throw new Error(`better-auth-shim: trusted origin "${origin}" is not a valid URL`);
       }
     });
 
-    if (!['lax', 'strict', 'none'].includes(config.cookie?.sameSite)) {
+    if (!['lax', 'strict', 'none'].includes(config.cookie.sameSite)) {
       throw new Error('better-auth-shim: `cookie.sameSite` must be lax, strict or none');
     }
   },
