@@ -128,11 +128,31 @@ describe('email and password', () => {
     expect(res.body.user).toMatchObject({
       id: expect.stringMatching(/^[a-z0-9]{24,}$/),
       email: 'bob@example.com',
-      // Better Auth has no username: U&P's is the email
-      name: 'bob@example.com',
+      // U&P's username is the name
+      name: 'Bob',
       emailVerified: true,
       banned: false,
     });
+  });
+
+  test('sign-up falls back to the email when the name is taken or too short', async () => {
+    const taken = await auth('/sign-up/email', {
+      body: { name: 'bob', email: 'bob2@example.com', password: 'Bob12345' },
+    });
+    expect(taken.status).toBe(200);
+    expect(taken.body.user.name).toBe('bob2@example.com');
+
+    const short = await auth('/sign-up/email', {
+      body: { name: ' Bo ', email: 'bo@example.com', password: 'Bo123456' },
+    });
+    expect(short.status).toBe(200);
+    expect(short.body.user.name).toBe('bo@example.com');
+
+    const explicit = await auth('/sign-up/email', {
+      body: { name: 'Robert', username: 'rob', email: 'rob@example.com', password: 'Rob12345' },
+    });
+    expect(explicit.status).toBe(200);
+    expect(explicit.body.user.name).toBe('rob');
   });
 
   test('sign-up with a taken email is refused', async () => {

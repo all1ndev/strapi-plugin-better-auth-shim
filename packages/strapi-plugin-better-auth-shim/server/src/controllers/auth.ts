@@ -139,10 +139,10 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
   };
 
   const isUsernameTaken = async (username: string, exceptId?: UpUser['id']) => {
-    const lower = username.toLowerCase();
+    // Case-insensitive on every database, as MySQL's collation is: `Bob` takes `bob`
     const count = await strapi.db.query(USER_UID).count({
       where: {
-        $or: [{ username }, { username: lower }, { email: lower }],
+        $or: [{ username: { $eqi: username } }, { email: { $eqi: username } }],
         ...(exceptId ? { id: { $ne: exceptId } } : {}),
       },
     });
@@ -154,9 +154,13 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       const body = bodyOf(ctx);
       const email = requireString(body, 'email').trim().toLowerCase();
       const password = requireString(body, 'password');
-      // Better Auth's username plugin: an optional `username`. U&P requires one: the email by
-      // default, unique like every email.
-      const username = optionalString(body, 'username') || email;
+      // U&P requires a unique username. An explicit `username` (Better Auth's username plugin)
+      // is used as given. Otherwise `name`, which Better Auth doesn't keep unique: when it is too
+      // short or taken, the email, unique like every email.
+      const name = optionalString(body, 'name')?.trim() ?? '';
+      const username =
+        optionalString(body, 'username') ||
+        (name.length >= 3 && !(await isUsernameTaken(name)) ? name : email);
 
       await shim.validateNewPassword(password);
       await runUsersPermissions(ctx, 'register', { username, email, password });

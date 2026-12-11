@@ -49,14 +49,9 @@ export const authClient = createAuthClient({
 ## Email and password
 
 ```ts
-// Sign-up: the Strapi username is `username` (usernameClient), or the email when it's missing.
-// Better Auth requires `name`; set it to the username afterwards with updateUser if you want one.
-await authClient.signUp.email({
-  name: 'Frank',
-  username: 'frank',
-  email: 'frank@example.com',
-  password: 'Frank1234',
-});
+// Sign-up: name becomes the Strapi username. When it's shorter than 3 characters or taken,
+// the email does. With usernameClient, an explicit `username` wins.
+await authClient.signUp.email({ name: 'frank', email: 'frank@example.com', password: 'Frank1234' });
 
 // Sign-in; rememberMe: false makes the cookie last only as long as the browser session
 await authClient.signIn.email({

@@ -34,7 +34,7 @@ A request without an `Authorization` header gets the Public role from U&P before
 - Delegated to the U&P `auth` controller: sign-up, forgot password and sending the confirmation email. The plugin calls the U&P action on the same request with a U&P-shaped body, so U&P settings and validation apply, then reshapes the response. In refresh mode, U&P signs the new user in: the plugin revokes that session and issues its own.
 - Errors use the Better Auth shape `{ code, message }` ([`server/src/utils/errors.ts`](../packages/strapi-plugin-better-auth-shim/server/src/utils/errors.ts)). U&P messages that have a Better Auth equivalent get its code.
 
-Users are returned with `id` = `documentId`, `name` = username and `emailVerified` = `confirmed`, as the end-users plugin returns them. Sign-up stores the email, lowercased, as the username. `GET /api/end-users/permissions/me` returns `{ data: { roles, routes } }` at the end-users path. The end-users plugin also returns `subjects`. The shim leaves it out because it needs `permissions.describe`, which this branch doesn't have.
+Users are returned with `id` = `documentId`, `name` = username and `emailVerified` = `confirmed`, as the end-users plugin returns them. Sign-up stores `username` if given, else `name` when it has 3 characters or more and is free, else the email, lowercased, as the username. `GET /api/end-users/permissions/me` returns `{ data: { roles, routes } }` at the end-users path. The end-users plugin also returns `subjects`. The shim leaves it out because it needs `permissions.describe`, which this branch doesn't have.
 
 ### Social sign-in
 
