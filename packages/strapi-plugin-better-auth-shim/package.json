@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Serve the Better Auth HTTP contract on top of Strapi Users & Permissions, so a frontend can use the Better Auth client today.",
   "license": "MIT",
-  "type": "commonjs",
+  "type": "module",
   "keywords": [
     "strapi",
     "strapi-plugin",
@@ -13,10 +13,7 @@
   ],
   "exports": {
     "./strapi-server": {
-      "types": "./dist/server/src/index.d.ts",
-      "source": "./server/src/index.ts",
-      "import": "./dist/server/index.mjs",
-      "require": "./dist/server/index.js",
+      "types": "./dist/server/index.d.ts",
       "default": "./dist/server/index.js"
     },
     "./package.json": "./package.json"
@@ -25,8 +22,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "strapi-plugin build",
-    "verify": "strapi-plugin verify",
+    "build": "rm -rf dist && tsc -p server/tsconfig.build.json",
+    "verify": "node scripts/verify-cjs-host.cjs",
     "typecheck": "tsc -p server/tsconfig.json --noEmit"
   },
   "dependencies": {
@@ -35,14 +32,13 @@
   },
   "devDependencies": {
     "@strapi/plugin-users-permissions": "5.66.0",
-    "@strapi/sdk-plugin": "6.1.1",
     "@strapi/strapi": "5.66.0",
     "@strapi/types": "5.66.0",
     "@strapi/utils": "5.66.0",
     "@types/jsonwebtoken": "9.0.3",
     "@types/koa": "2.15.2",
-    "@types/node": "22.20.2",
-    "typescript": "5.9.3"
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3"
   },
   "peerDependencies": {
     "@strapi/plugin-users-permissions": "^5.66.0",
@@ -50,7 +46,7 @@
     "@strapi/utils": "^5.66.0"
   },
   "engines": {
-    "node": ">=22.0.0 <=24.x.x"
+    "node": ">=24.0.0"
   },
   "strapi": {
     "name": "better-auth-shim",

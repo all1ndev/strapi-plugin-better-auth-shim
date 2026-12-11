@@ -69,7 +69,7 @@ export const toBetterAuthError = (error: unknown): BetterAuthError | null => {
   const status =
     STATUS_BY_NAME[error.name] ?? (typeof ownStatus === 'number' ? ownStatus : undefined);
 
-  if (!status || status >= 500) {
+  if (status === undefined || status >= 500) {
     return null;
   }
 
@@ -80,21 +80,19 @@ export const toBetterAuthError = (error: unknown): BetterAuthError | null => {
   return new BetterAuthError(status, toCode(error.name), error.message);
 };
 
-type Handler = (ctx: Context) => Promise<void>;
+type Handler = (ctx: Context) => void | Promise<void>;
 
 /** Runs a handler and answers its client errors in Better Auth's shape. Server errors go on to Strapi. */
-export const withBetterAuthErrors =
-  (handler: Handler): Handler =>
-  async (ctx) => {
-    try {
-      await handler(ctx);
-    } catch (error) {
-      const mapped = toBetterAuthError(error);
-      if (!mapped) {
-        throw error;
-      }
-
-      ctx.status = mapped.status;
-      ctx.body = { code: mapped.code, message: mapped.message };
+export const withBetterAuthErrors = (handler: Handler) => async (ctx: Context) => {
+  try {
+    await handler(ctx);
+  } catch (error) {
+    const mapped = toBetterAuthError(error);
+    if (!mapped) {
+      throw error;
     }
-  };
+
+    ctx.status = mapped.status;
+    ctx.body = { code: mapped.code, message: mapped.message };
+  }
+};

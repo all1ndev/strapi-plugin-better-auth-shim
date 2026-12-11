@@ -1,14 +1,14 @@
+import type { Context } from 'koa';
 import type { Core } from '@strapi/types';
 
-import auth from './auth';
-import permissions from './permissions';
-import { withBetterAuthErrors } from '../utils/errors';
+import auth from './auth.ts';
+import permissions from './permissions.ts';
+import { withBetterAuthErrors } from '../utils/errors.ts';
 
-type Actions = Record<string, (ctx: any) => Promise<void>>;
+type Actions = Record<string, (ctx: Context) => void | Promise<void>>;
 
 const withErrors =
-  <T extends (deps: { strapi: Core.Strapi }) => Actions>(factory: T) =>
-  (deps: { strapi: Core.Strapi }) =>
+  (factory: (deps: { strapi: Core.Strapi }) => Actions) => (deps: { strapi: Core.Strapi }) =>
     Object.fromEntries(
       Object.entries(factory(deps)).map(([name, action]) => [name, withBetterAuthErrors(action)])
     );

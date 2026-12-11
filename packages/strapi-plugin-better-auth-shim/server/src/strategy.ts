@@ -1,12 +1,12 @@
 import type { Context } from 'koa';
-import type { Core } from '@strapi/types';
-import { errors } from '@strapi/utils';
+import type { Core, Modules } from '@strapi/types';
 
-import { createShim } from './utils/shim';
+import { errors } from './strapi.ts';
+import { createShim, type UpUser } from './utils/shim.ts';
 
-interface Ability {
-  can: (action: string) => boolean;
-}
+type ContentApiAbility = Awaited<
+  ReturnType<Core.Strapi['contentAPI']['permissions']['engine']['generateAbility']>
+>;
 
 /**
  * A content API auth strategy for the shim's session tokens, registered after Users &
@@ -20,7 +20,7 @@ export const createStrategy = (strapi: Core.Strapi) => {
 
   const authenticate = async (ctx: Context) => {
     const token = shim.readBearer(ctx);
-    if (!token) {
+    if (token === null) {
       return { authenticated: false };
     }
 
@@ -30,45 +30,48 @@ export const createStrategy = (strapi: Core.Strapi) => {
     }
 
     const user = await shim.findUser(verified.stored.userId);
-    if (!user || (await shim.userRefusal(user))) {
+    if (!user || (await shim.userRefusal(user)) !== null) {
       return { error: 'Invalid credentials' };
     }
 
     const permissionService = shim.upService('permission');
     const permissions = ((await permissionService.findRolePermissions(user.role?.id)) ?? []).map(
-      (permission: { action: string }) => permissionService.toContentAPIPermission(permission)
+      (permission) => permissionService.toContentAPIPermission(permission)
     );
 
     const ability = await strapi.contentAPI.permissions.engine.generateAbility(permissions);
 
-    ctx.state.user = user;
+    ctx.state['user'] = user;
     // U&P's refresh-mode endpoints (`/auth/sessions`) read the current session from here.
-    ctx.state.session = { id: verified.stored.sessionId };
+    ctx.state['session'] = { id: verified.stored.sessionId };
 
     return { authenticated: true, credentials: user, ability };
   };
 
-  const verify = async (
-    auth: { credentials?: unknown; ability?: Ability | null },
-    config: { scope?: string | string[] }
+  const verify = (
+    auth: Modules.Auth.AuthenticationInfo<UpUser, ContentApiAbility>,
+    config: Modules.Auth.StrategyVerifyConfig
   ) => {
     const { credentials: user, ability } = auth;
 
-    if (!config.scope) {
-      if (!user) {
+    if (config.scope === undefined || config.scope === '') {
+      if (user === undefined) {
         throw new errors.UnauthorizedError();
       }
       return;
     }
 
-    if (!ability) {
+    if (ability === null) {
       throw new errors.UnauthorizedError();
     }
 
-    const scopes = Array.isArray(config.scope) ? config.scope : [config.scope];
-    const allowed = Array.from(scopes).every(
-      (scope) => scope !== undefined && scope !== null && ability.can(scope)
-    );
+    // Content API rules have no subject: U&P calls `can` with the action alone, which Strapi's
+    // CASL types don't allow.
+    const can = ability.can.bind(ability) as (action: string) => boolean;
+
+    // As U&P: a hole in a route's scopes is refused, as `ability.can` throws on a nullish action.
+    const scopes: unknown[] = Array.isArray(config.scope) ? config.scope : [config.scope];
+    const allowed = scopes.every((scope) => typeof scope === 'string' && can(scope));
 
     if (!allowed) {
       throw new errors.ForbiddenError();

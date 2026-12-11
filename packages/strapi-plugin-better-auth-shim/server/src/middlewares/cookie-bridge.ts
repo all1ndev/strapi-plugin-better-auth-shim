@@ -1,7 +1,7 @@
 import type { Context, Next } from 'koa';
 import type { Core } from '@strapi/types';
 
-import { createShim } from '../utils/shim';
+import { createShim } from '../utils/shim.ts';
 
 /**
  * Content API requests that carry the session cookie and no `Authorization` header get the cookie
@@ -24,7 +24,7 @@ export const createCookieBridge = (strapi: Core.Strapi) => {
 
     if (isContentApi && !ctx.get('authorization')) {
       const token = shim.readCookie(ctx);
-      if (token && shim.isCookieRequestAllowed(ctx)) {
+      if (token !== null && shim.isCookieRequestAllowed(ctx)) {
         ctx.request.headers.authorization = `Bearer ${token}`;
       }
     }

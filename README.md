@@ -10,21 +10,22 @@ A Strapi 5 plugin that serves the [Better Auth](https://better-auth.com) HTTP co
 
 | Path                                      | What                                                                                          |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `packages/strapi-plugin-better-auth-shim` | The plugin, built with `@strapi/sdk-plugin`                                                   |
+| `packages/strapi-plugin-better-auth-shim` | The plugin, ESM only, built with `tsc`                                                        |
 | `apps/test-app`                           | The Strapi app the tests run: Users & Permissions, the shim and an `article` type             |
 | `tests/api`                               | API tests on the running app, and tests with the real `better-auth/client`                    |
 | `scripts/start-app.cjs`                   | Boots the test app on a fresh database, fakes GitHub and Apple, answers test actions over IPC |
 
 ## Development
 
-Node 22 and pnpm 12 (`mise install`).
+Node 24 and pnpm 12 (`mise install`).
 
 ```bash
 pnpm install
 pnpm build        # the plugin
 pnpm typecheck
+pnpm lint         # ESLint, typescript-eslint strict type-checked
 pnpm test         # builds the plugin, then runs the API tests (SQLite)
-pnpm verify       # strapi-plugin verify
+pnpm verify       # loads the built plugin from CommonJS, as Strapi does
 ```
 
 The API tests also run on Postgres and MySQL. Each test file gets its own database, created and dropped by `scripts/start-app.cjs`:

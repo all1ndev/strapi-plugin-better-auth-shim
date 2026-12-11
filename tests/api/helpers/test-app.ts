@@ -4,27 +4,54 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-export interface Response {
+/** A user as the shim returns it. */
+export interface BodyUser {
+  id?: string;
+  email?: string;
+  name?: string;
+  username?: string;
+  emailVerified?: boolean;
+}
+
+/**
+ * The fields the tests read from a JSON body, all optional: the assertions check them. A body of
+ * another shape is read with `request<T>`.
+ */
+export interface Body {
+  token?: string | null;
+  user?: BodyUser;
+  session?: { id?: string; token?: string; userId?: string; expiresAt?: string };
+  code?: string;
+  message?: string;
+  status?: boolean;
+  redirect?: boolean;
+  url?: string;
+  email?: string;
+  jwt?: string;
+  refreshToken?: string;
+  data?: unknown;
+}
+
+export interface Response<T = Body> {
   status: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  body: any;
+  body: T;
   headers: Headers;
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | undefined;
   /** A Bearer token. */
-  token?: string;
+  token?: string | undefined;
   /** JSON body. */
   body?: unknown;
-  headers?: Record<string, string>;
+  headers?: Record<string, string> | undefined;
 }
 
 export interface TestApp {
   port: number;
   baseUrl: string;
   /** One request. Redirects are not followed: assert the 3xx and its `location`. */
-  request: (path: string, options?: RequestOptions) => Promise<Response>;
+  request: <T = Body>(path: string, options?: RequestOptions) => Promise<Response<T>>;
   /** Runs a test action in the server (see `scripts/start-app.cjs`). */
   control: <T = unknown>(action: string, args?: unknown) => Promise<T>;
   stop: () => Promise<void>;
@@ -42,7 +69,7 @@ export const startTestApp = async ({
   port = pickPort(),
   env = {},
 }: { port?: number; env?: Record<string, string> } = {}): Promise<TestApp> => {
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const baseUrl = `http://127.0.0.1:${String(port)}`;
   let logs = '';
 
   const child: ChildProcess = spawn(
@@ -53,8 +80,11 @@ export const startTestApp = async ({
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     }
   );
-  child.stdout?.on('data', (chunk) => (logs += chunk));
-  child.stderr?.on('data', (chunk) => (logs += chunk));
+  const log = (chunk: Buffer) => {
+    logs += chunk.toString();
+  };
+  child.stdout?.on('data', log);
+  child.stderr?.on('data', log);
 
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   let nextId = 0;
@@ -67,10 +97,13 @@ export const startTestApp = async ({
           resolve();
           return;
         }
-        const call = message.id === undefined ? undefined : pending.get(message.id);
+        if (message.id === undefined) {
+          return;
+        }
+        const call = pending.get(message.id);
         if (call) {
-          pending.delete(message.id!);
-          if (message.error) {
+          pending.delete(message.id);
+          if (message.error !== undefined && message.error !== '') {
             call.reject(new Error(message.error));
           } else {
             call.resolve(message.result);
@@ -78,20 +111,25 @@ export const startTestApp = async ({
         }
       }
     );
-    child.once('exit', (code) => reject(new Error(`The test app exited (${code}):\n${logs}`)));
+    child.once('exit', (code) => {
+      reject(new Error(`The test app exited (${String(code)}):\n${logs}`));
+    });
   });
 
-  const request = async (pathname: string, options: RequestOptions = {}): Promise<Response> => {
+  const request = async <T = Body>(
+    pathname: string,
+    options: RequestOptions = {}
+  ): Promise<Response<T>> => {
     const { method = options.body === undefined ? 'GET' : 'POST', token, body, headers } = options;
     const res = await fetch(`${baseUrl}${pathname}`, {
       method,
       redirect: 'manual',
       headers: {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(token !== undefined && token !== '' ? { authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? null : JSON.stringify(body),
     });
 
     const text = await res.text();
@@ -102,10 +140,10 @@ export const startTestApp = async ({
       // not JSON
     }
 
-    return { status: res.status, body: parsed, headers: res.headers };
+    return { status: res.status, body: parsed as T, headers: res.headers };
   };
 
-  const control = <T>(action: string, args?: unknown) =>
+  const control = async <T>(action: string, args?: unknown) =>
     new Promise<T>((resolve, reject) => {
       nextId += 1;
       pending.set(nextId, { resolve: resolve as (v: unknown) => void, reject });

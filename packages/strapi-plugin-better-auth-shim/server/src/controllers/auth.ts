@@ -8,17 +8,39 @@ import {
   exchangeCode,
   isAppleConfigured,
   verifyIdToken,
-  type AppleConfig,
-} from '../utils/apple';
-import { BetterAuthError, unauthorized } from '../utils/errors';
-import { createShim, type ShimSession, type UpUser, USER_UID } from '../utils/shim';
+} from '../utils/apple.ts';
+import { BetterAuthError, unauthorized } from '../utils/errors.ts';
+import { createShim, type ShimSession, type UpUser, USER_UID } from '../utils/shim.ts';
+import { isNonEmpty } from '../utils/strings.ts';
 
 type Body = Record<string, unknown>;
 
+/** What the shim keeps in the Koa session between a social sign-in's start and its callback. */
+interface SocialState {
+  provider: string;
+  callbackURL?: string;
+  errorCallbackURL?: string;
+  newUserCallbackURL?: string;
+  rememberMe?: 'false';
+  /** Apple: the OAuth `state` and the id token `nonce`. */
+  oauthState?: string;
+  nonce?: string;
+}
+
+/** The Koa session of U&P's `grant` flow. */
+interface KoaSession {
+  betterAuthShim?: SocialState | undefined;
+  grant?: { response?: unknown };
+}
+
+type UpAuthAction = 'register' | 'forgotPassword' | 'sendEmailConfirmation';
+
 const bodyOf = (ctx: Context): Body => {
   const { body } = ctx.request as { body?: unknown };
-  return body && typeof body === 'object' ? (body as Body) : {};
+  return typeof body === 'object' && body !== null ? (body as Body) : {};
 };
+
+const koaSessionOf = (ctx: Context) => (ctx as { session?: KoaSession | null }).session ?? null;
 
 const requireString = (body: Body, key: string) => {
   const value = body[key];
@@ -52,6 +74,17 @@ const sendJson = (ctx: Context, body: unknown, status = 200) => {
 
 const REDIRECT_KEYS = ['callbackURL', 'errorCallbackURL', 'newUserCallbackURL'] as const;
 
+/** A change-email link's payload, once its signature and purpose are checked. */
+const readEmailChange = (payload: Record<string, unknown> | null) => {
+  if (payload === null) {
+    return null;
+  }
+  const { sub, email, updateTo } = payload;
+  return typeof sub === 'string' && typeof email === 'string' && typeof updateTo === 'string'
+    ? { sub, email, updateTo }
+    : null;
+};
+
 export default ({ strapi }: { strapi: Core.Strapi }) => {
   const shim = createShim(strapi);
 
@@ -60,21 +93,24 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
    * settings (allow register, email confirmation, default role, validation rules, emails) apply
    * unchanged. Its response is left in `ctx.body` for the caller to reshape.
    */
-  const runUsersPermissions = async (ctx: Context, action: string, body: Body) => {
+  const runUsersPermissions = async (ctx: Context, action: UpAuthAction, body: Body) => {
     const request = ctx.request as { body?: unknown };
     const originalBody = request.body;
 
     request.body = body;
-    ctx.params = {};
+    ctx['params'] = {};
     // Keep a refresh token U&P issues in the body, where `discardIssuedSession` reads it.
     delete ctx.request.headers['x-strapi-refresh-cookie'];
 
     try {
-      const controller = strapi.plugin('users-permissions').controller('auth') as Record<
-        string,
-        (ctx: Context, next: () => Promise<void>) => Promise<unknown>
-      >;
-      await controller[action](ctx, async () => {});
+      const controller = strapi
+        .plugin('users-permissions')
+        .controller<
+          Record<UpAuthAction, (ctx: Context, next: () => Promise<void>) => Promise<unknown>>
+        >('auth');
+      await controller[action](ctx, async () => {
+        // U&P's auth actions answer the request: nothing runs after them.
+      });
     } finally {
       request.body = originalBody;
     }
@@ -98,7 +134,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       throw new BetterAuthError(403, refusal, 'You have been banned from this application');
     }
 
-    const rememberMe = body.rememberMe !== false;
+    const rememberMe = body['rememberMe'] !== false;
     const { token } = await shim.createSession(ctx, user, { rememberMe });
     shim.sendToken(ctx, token, { persistent: rememberMe });
 
@@ -115,25 +151,25 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
     // U&P's `POST /auth/local` needs the email provider enabled: so does the shim.
     const grant = await shim.upStore('grant');
-    if (!grant?.email?.enabled) {
+    if (grant?.['email']?.enabled !== true) {
       throw new BetterAuthError(400, 'EMAIL_PASSWORD_DISABLED', 'This provider is disabled');
     }
 
-    const user: UpUser | null = await strapi.db
+    const user = (await strapi.db
       .query(USER_UID)
-      .findOne({ where: { provider: 'local', ...where }, populate: ['role'] });
+      .findOne({ where: { provider: 'local', ...where }, populate: ['role'] })) as UpUser | null;
 
     if (!user || !(await shim.checkPassword(user, password))) {
       throw invalid;
     }
 
     const token = await startSession(ctx, user, body);
-    const callbackURL = shim.resolveRedirect(body.callbackURL);
+    const callbackURL = shim.resolveRedirect(body['callbackURL']);
 
     sendJson(ctx, {
-      redirect: Boolean(callbackURL),
+      redirect: callbackURL !== null,
       token,
-      ...(callbackURL ? { url: callbackURL } : {}),
+      ...(callbackURL === null ? {} : { url: callbackURL }),
       user: shim.toUser(user),
     });
   };
@@ -143,7 +179,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     const count = await strapi.db.query(USER_UID).count({
       where: {
         $or: [{ username: { $eqi: username } }, { email: { $eqi: username } }],
-        ...(exceptId ? { id: { $ne: exceptId } } : {}),
+        ...(exceptId === undefined ? {} : { id: { $ne: exceptId } }),
       },
     });
     return count > 0;
@@ -158,15 +194,19 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       // is used as given. Otherwise `name`, which Better Auth doesn't keep unique: when it is too
       // short or taken, the email, unique like every email.
       const name = optionalString(body, 'name')?.trim() ?? '';
-      const username =
-        optionalString(body, 'username') ||
-        (name.length >= 3 && !(await isUsernameTaken(name)) ? name : email);
+      const explicit = optionalString(body, 'username');
+      const username = isNonEmpty(explicit)
+        ? explicit
+        : name.length >= 3 && !(await isUsernameTaken(name))
+          ? name
+          : email;
 
       await shim.validateNewPassword(password);
       await runUsersPermissions(ctx, 'register', { username, email, password });
 
-      const response = ctx.body as { user?: { id?: number } };
-      const user = response?.user?.id ? await shim.findUser(response.user.id) : null;
+      const response = ctx.body as { user?: { id?: number } } | null | undefined;
+      const userId = response?.user?.id;
+      const user = userId === undefined ? null : await shim.findUser(userId);
       if (!user) {
         throw new BetterAuthError(500, 'FAILED_TO_CREATE_USER', 'Failed to create user');
       }
@@ -177,7 +217,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       // With email confirmation on, Better Auth answers `token: null` and starts no session.
       const advanced = await shim.upStore('advanced');
       let token: string | null = null;
-      if (!advanced?.email_confirmation) {
+      if (advanced?.email_confirmation !== true) {
         token = await startSession(ctx, user, body);
       }
 
@@ -228,7 +268,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     async getSession(ctx: Context) {
       const session = await shim.resolveSession(ctx);
       if (!session) {
-        return sendJson(ctx, null);
+        sendJson(ctx, null);
+        return;
       }
 
       shim.sendRefreshedSession(ctx, session);
@@ -257,15 +298,18 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
         );
       }
 
-      if (body.image !== undefined && body.image !== null) {
+      if (body['image'] !== undefined && body['image'] !== null) {
         throw new BetterAuthError(400, 'VALIDATION_ERROR', 'Users & Permissions has no user image');
       }
 
       // U&P users have one name: the username. `name`, `username` and `displayUsername` set it.
-      const names = [body.username, body.displayUsername, body.name].filter(
+      const [given] = [body['username'], body['displayUsername'], body['name']].filter(
         (value) => value !== undefined
       );
-      const username = names.length > 0 ? String(names[0]).trim() : undefined;
+      if (given !== undefined && typeof given !== 'string') {
+        throw new BetterAuthError(400, 'VALIDATION_ERROR', 'name must be a string');
+      }
+      const username = given?.trim();
 
       if (username !== undefined) {
         if (username.length < 3) {
@@ -293,7 +337,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       const provider = requireString(body, 'provider');
 
       const grant = await shim.upStore('grant');
-      if (provider === 'email' || !grant?.[provider]?.enabled) {
+      if (provider === 'email' || grant?.[provider]?.enabled !== true) {
         throw new BetterAuthError(404, 'PROVIDER_NOT_FOUND', 'Provider not found');
       }
 
@@ -303,12 +347,12 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
           continue;
         }
         const resolved = shim.resolveRedirect(body[key]);
-        if (!resolved) {
+        if (resolved === null) {
           throw new BetterAuthError(403, 'INVALID_CALLBACK_URL', `Invalid ${key}`);
         }
         params.set(key, resolved);
       }
-      if (body.rememberMe === false) {
+      if (body['rememberMe'] === false) {
         params.set('rememberMe', 'false');
       }
 
@@ -317,36 +361,36 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
       sendJson(ctx, {
         url: query ? `${start}?${query}` : start,
-        redirect: body.disableRedirect !== true,
+        redirect: body['disableRedirect'] !== true,
       });
     },
 
     async socialStart(ctx: Context) {
-      const { provider } = ctx.params as { provider: string };
+      const { provider } = ctx['params'] as { provider: string };
       const grant = await shim.upStore('grant');
       const settings = grant?.[provider];
 
-      if (provider === 'email' || !settings?.enabled) {
+      if (provider === 'email' || settings?.enabled !== true) {
         throw new BetterAuthError(404, 'PROVIDER_NOT_FOUND', 'Provider not found');
       }
 
-      const state: Record<string, string> = { provider };
+      const state: SocialState = { provider };
       for (const key of REDIRECT_KEYS) {
         const value = ctx.query[key];
         if (value === undefined) {
           continue;
         }
         const resolved = shim.resolveRedirect(value);
-        if (!resolved) {
+        if (resolved === null) {
           throw new BetterAuthError(403, 'INVALID_CALLBACK_URL', `Invalid ${key}`);
         }
         state[key] = resolved;
       }
-      if (ctx.query.rememberMe === 'false') {
+      if (ctx.query['rememberMe'] === 'false') {
         state.rememberMe = 'false';
       }
 
-      const { session } = ctx as unknown as { session: Record<string, unknown> | null };
+      const session = koaSessionOf(ctx);
       if (!session) {
         throw new BetterAuthError(
           500,
@@ -359,8 +403,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
       // Apple: the shim runs the OAuth flow, U&P's has no Apple support.
       if (provider === 'apple') {
-        const apple = shim.config('apple') as AppleConfig;
-        if (!isAppleConfigured(apple) || !settings.key) {
+        const apple = shim.config('apple');
+        if (!isAppleConfigured(apple) || !isNonEmpty(settings.key)) {
           throw new BetterAuthError(
             500,
             'APPLE_NOT_CONFIGURED',
@@ -368,28 +412,24 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
           );
         }
 
-        state.oauthState = crypto.randomBytes(24).toString('base64url');
-        state.nonce = crypto.randomBytes(24).toString('base64url');
-        session.betterAuthShim = state;
+        const oauthState = crypto.randomBytes(24).toString('base64url');
+        const nonce = crypto.randomBytes(24).toString('base64url');
+        session.betterAuthShim = { ...state, oauthState, nonce };
 
-        return ctx.redirect(
+        ctx.redirect(
           buildAuthorizeUrl({
             clientId: settings.key,
             redirectUri: callback,
-            state: state.oauthState,
-            nonce: state.nonce,
+            state: oauthState,
+            nonce,
           })
         );
+        return;
       }
 
       // U&P sends the browser back to the provider's "redirect URL" once the provider answered;
       // it must be the shim's callback, which turns U&P's grant response into a session.
-      let configured: URL | null = null;
-      try {
-        configured = new URL(settings.callback);
-      } catch {
-        configured = null;
-      }
+      const configured = URL.parse(settings.callback ?? '');
       if (!configured || `${configured.origin}${configured.pathname}` !== callback) {
         throw new BetterAuthError(
           500,
@@ -406,14 +446,15 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
      * Apple posts its callback from its own site, so the SameSite=Lax session cookie isn't sent.
      * Better Auth answers it with a redirect to the same URL as a GET, which carries the cookie.
      */
-    async socialFormPost(ctx: Context) {
-      const { provider } = ctx.params as { provider: string };
+    socialFormPost(ctx: Context) {
+      const { provider } = ctx['params'] as { provider: string };
       const body = bodyOf(ctx);
       const params = new URLSearchParams();
 
       for (const key of ['code', 'state', 'error', 'error_description']) {
-        if (typeof body[key] === 'string') {
-          params.set(key, body[key] as string);
+        const value = body[key];
+        if (typeof value === 'string') {
+          params.set(key, value);
         }
       }
 
@@ -424,9 +465,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     },
 
     async socialCallback(ctx: Context) {
-      const { provider } = ctx.params as { provider: string };
-      const koaSession = (ctx as unknown as { session: Record<string, any> | null }).session;
-      const state = koaSession?.betterAuthShim as Record<string, string> | undefined;
+      const { provider } = ctx['params'] as { provider: string };
+      const koaSession = koaSessionOf(ctx);
+      const state = koaSession?.betterAuthShim;
       let grantResponse = koaSession?.grant?.response;
 
       if (koaSession) {
@@ -441,81 +482,97 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       const fail = (error: string, description?: string) => {
         const url = new URL(failure, fallback);
         url.searchParams.set('error', error);
-        if (description) {
+        if (isNonEmpty(description)) {
           url.searchParams.set('error_description', description);
         }
         ctx.redirect(url.toString());
       };
 
-      if (!state || state.provider !== provider) {
-        return fail('state_mismatch');
+      if (state?.provider !== provider) {
+        fail('state_mismatch');
+        return;
       }
 
-      if (typeof ctx.query.error === 'string') {
-        return fail(
-          ctx.query.error,
-          typeof ctx.query.error_description === 'string' ? ctx.query.error_description : undefined
+      if (typeof ctx.query['error'] === 'string') {
+        fail(
+          ctx.query['error'],
+          typeof ctx.query['error_description'] === 'string'
+            ? ctx.query['error_description']
+            : undefined
         );
+        return;
       }
 
       if (provider === 'apple') {
-        if (!state.oauthState || ctx.query.state !== state.oauthState) {
-          return fail('state_mismatch');
+        if (!isNonEmpty(state.oauthState) || ctx.query['state'] !== state.oauthState) {
+          fail('state_mismatch');
+          return;
         }
-        if (typeof ctx.query.code !== 'string') {
-          return fail('oauth_error', 'Missing code');
+        if (typeof ctx.query['code'] !== 'string') {
+          fail('oauth_error', 'Missing code');
+          return;
         }
 
         try {
           const grant = await shim.upStore('grant');
-          const clientId = grant?.apple?.key as string;
+          const clientId = grant?.['apple']?.key;
+          const apple = shim.config('apple');
+          if (!isNonEmpty(clientId) || !isAppleConfigured(apple)) {
+            throw new Error('Sign in with Apple is not configured');
+          }
           const tokens = await exchangeCode({
-            config: shim.config('apple') as Required<AppleConfig>,
+            config: apple,
             clientId,
-            code: ctx.query.code,
+            code: ctx.query['code'],
             redirectUri: `${shim.serverOrigin() ?? ''}${shim.apiPrefix()}/better-auth/callback/apple`,
           });
           // The nonce binds the id token to this browser's sign-in.
           await verifyIdToken(tokens.id_token, { clientId, nonce: state.nonce });
           grantResponse = tokens;
         } catch (error) {
-          return fail('oauth_error', error instanceof Error ? error.message : undefined);
+          fail('oauth_error', error instanceof Error ? error.message : undefined);
+          return;
         }
       }
 
-      if (!grantResponse) {
-        return fail('oauth_error', 'OAuth authentication requires a completed provider session');
+      if (grantResponse === undefined || grantResponse === null) {
+        fail('oauth_error', 'OAuth authentication requires a completed provider session');
+        return;
       }
 
       let user: UpUser | null;
-      let isNewUser = false;
+      let isNewUser: boolean;
       const startedAt = Date.now();
       try {
-        const connected = (await shim
+        const connected = await shim
           .upService('providers')
-          .connect(provider, grantResponse, { grantResponse })) as UpUser;
+          .connect(provider, grantResponse, { grantResponse });
         user = await shim.findUser(connected.id);
         // U&P doesn't say whether it created the user: one created by this request is new.
-        isNewUser = Boolean(
-          user?.createdAt && new Date(user.createdAt).getTime() >= startedAt - 1000
-        );
+        isNewUser =
+          user?.createdAt !== undefined && new Date(user.createdAt).getTime() >= startedAt - 1000;
       } catch (error) {
-        return fail('oauth_error', error instanceof Error ? error.message : undefined);
+        fail('oauth_error', error instanceof Error ? error.message : undefined);
+        return;
       }
 
       if (!user) {
-        return fail('oauth_error', 'User not found');
+        fail('oauth_error', 'User not found');
+        return;
       }
 
-      if (user.blocked) {
-        return fail('banned');
+      if (user.blocked === true) {
+        fail('banned');
+        return;
       }
 
       const rememberMe = state.rememberMe !== 'false';
       const { token } = await shim.createSession(ctx, user, { rememberMe });
       shim.sendToken(ctx, token, { persistent: rememberMe });
 
-      ctx.redirect(isNewUser && state.newUserCallbackURL ? state.newUserCallbackURL : success);
+      ctx.redirect(
+        isNewUser && isNonEmpty(state.newUserCallbackURL) ? state.newUserCallbackURL : success
+      );
     },
 
     /**
@@ -527,9 +584,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       const session = await requireSession(ctx);
       const body = bodyOf(ctx);
       const newEmail = requireString(body, 'newEmail').trim().toLowerCase();
-      const callbackURL = shim.resolveRedirect(body.callbackURL);
+      const callbackURL = shim.resolveRedirect(body['callbackURL']);
 
-      if (body.callbackURL !== undefined && !callbackURL) {
+      if (body['callbackURL'] !== undefined && callbackURL === null) {
         throw new BetterAuthError(403, 'INVALID_CALLBACK_URL', 'Invalid callbackURL');
       }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
@@ -538,7 +595,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       if (newEmail === session.user.email) {
         throw new BetterAuthError(400, 'EMAIL_IS_THE_SAME', 'Email is the same');
       }
-      if (session.user.provider && session.user.provider !== 'local') {
+      if (isNonEmpty(session.user.provider) && session.user.provider !== 'local') {
         throw new BetterAuthError(
           400,
           'EMAIL_CAN_NOT_BE_UPDATED',
@@ -561,7 +618,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
         `${shim.serverOrigin() ?? ''}${shim.apiPrefix()}/better-auth/verify-email`
       );
       link.searchParams.set('token', token);
-      if (callbackURL) {
+      if (callbackURL !== null) {
         link.searchParams.set('callbackURL', callbackURL);
       }
 
@@ -588,13 +645,17 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
     async resetPassword(ctx: Context) {
       const body = bodyOf(ctx);
-      const queryToken = typeof ctx.query.token === 'string' ? ctx.query.token : '';
-      const token = optionalString(body, 'token') || queryToken;
+      const queryToken = typeof ctx.query['token'] === 'string' ? ctx.query['token'] : '';
+      const bodyToken = optionalString(body, 'token');
+      const token = isNonEmpty(bodyToken) ? bodyToken : queryToken;
       const newPassword = requireString(body, 'newPassword');
 
-      const user: UpUser | null = token
-        ? await strapi.db.query(USER_UID).findOne({ where: { resetPasswordToken: token } })
-        : null;
+      const user =
+        token === ''
+          ? null
+          : ((await strapi.db
+              .query(USER_UID)
+              .findOne({ where: { resetPasswordToken: token } })) as UpUser | null);
       if (!user) {
         throw new BetterAuthError(400, 'INVALID_TOKEN', 'Invalid token');
       }
@@ -616,9 +677,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
       const user = (await strapi.db
         .query(USER_UID)
-        .findOne({ where: { id: session.user.id } })) as UpUser;
+        .findOne({ where: { id: session.user.id } })) as UpUser | null;
 
-      if (!(await shim.checkPassword(user, currentPassword))) {
+      if (!user || !(await shim.checkPassword(user, currentPassword))) {
         throw new BetterAuthError(400, 'INVALID_PASSWORD', 'Invalid password');
       }
 
@@ -628,8 +689,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       const updated = (await shim.findUser(user.id)) ?? session.user;
 
       // Better Auth: other sessions survive unless asked, and then the caller gets a new one.
-      if (body.revokeOtherSessions !== true) {
-        return sendJson(ctx, { token: null, user: shim.toUser(updated) });
+      if (body['revokeOtherSessions'] !== true) {
+        sendJson(ctx, { token: null, user: shim.toUser(updated) });
+        return;
       }
 
       await shim.revokeOtherSessions(user.id);
@@ -641,14 +703,15 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
     async sendVerificationEmail(ctx: Context) {
       const body = bodyOf(ctx);
-      let email = optionalString(body, 'email') || null;
+      const given = optionalString(body, 'email');
+      let email = isNonEmpty(given) ? given : null;
 
-      if (!email) {
+      if (email === null) {
         const session = await shim.resolveSession(ctx);
         email = session?.user.email ?? null;
       }
 
-      if (!email) {
+      if (email === null) {
         throw new BetterAuthError(400, 'VALIDATION_ERROR', 'email is required');
       }
 
@@ -658,53 +721,59 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     },
 
     async verifyEmail(ctx: Context) {
-      const token = typeof ctx.query.token === 'string' ? ctx.query.token : '';
-      const callbackURL = shim.resolveRedirect(ctx.query.callbackURL);
+      const token = typeof ctx.query['token'] === 'string' ? ctx.query['token'] : '';
+      const callbackURL = shim.resolveRedirect(ctx.query['callbackURL']);
 
       const refuse = () => {
-        if (callbackURL) {
+        if (callbackURL !== null) {
           const url = new URL(callbackURL);
           url.searchParams.set('error', 'INVALID_TOKEN');
-          return ctx.redirect(url.toString());
+          ctx.redirect(url.toString());
+          return;
         }
         throw new BetterAuthError(401, 'INVALID_TOKEN', 'Invalid token');
       };
 
       // A change-email link: the change is in the token.
-      const change = token
-        ? shim.verifyLinkToken<{ sub: string; email: string; updateTo: string }>(
-            'change-email',
-            token
-          )
-        : null;
+      const change =
+        token === '' ? null : readEmailChange(shim.verifyLinkToken('change-email', token));
 
       let user: UpUser | null;
       if (change) {
-        user = await strapi.db.query(USER_UID).findOne({ where: { documentId: change.sub } });
+        user = (await strapi.db
+          .query(USER_UID)
+          .findOne({ where: { documentId: change.sub } })) as UpUser | null;
         // Used once: the token names the email it changes from.
-        if (!user || user.email !== change.email) {
-          return refuse();
+        if (user?.email !== change.email) {
+          refuse();
+          return;
         }
         const taken = await strapi.db.query(USER_UID).count({ where: { email: change.updateTo } });
         if (taken > 0) {
-          return refuse();
+          refuse();
+          return;
         }
         await shim
           .upService('user')
           .edit(user.id, { email: change.updateTo, confirmed: true, confirmationToken: null });
       } else {
         // U&P's confirmation token, from the email U&P sends.
-        user = token
-          ? await strapi.db.query(USER_UID).findOne({ where: { confirmationToken: token } })
-          : null;
+        user =
+          token === ''
+            ? null
+            : ((await strapi.db
+                .query(USER_UID)
+                .findOne({ where: { confirmationToken: token } })) as UpUser | null);
         if (!user) {
-          return refuse();
+          refuse();
+          return;
         }
         await shim.upService('user').edit(user.id, { confirmed: true, confirmationToken: null });
       }
 
-      if (callbackURL) {
-        return ctx.redirect(callbackURL);
+      if (callbackURL !== null) {
+        ctx.redirect(callbackURL);
+        return;
       }
 
       const updated = (await shim.findUser(user.id)) ?? user;
