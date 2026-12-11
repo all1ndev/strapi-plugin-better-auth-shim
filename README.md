@@ -4,6 +4,7 @@ A Strapi 5 plugin that serves the [Better Auth](https://better-auth.com) HTTP co
 
 - Plugin, setup and usage: [packages/strapi-plugin-better-auth-shim](packages/strapi-plugin-better-auth-shim/README.md)
 - How it works: [docs/architecture.md](docs/architecture.md)
+- Client examples: [docs/examples.md](docs/examples.md)
 
 ## Repository
 
