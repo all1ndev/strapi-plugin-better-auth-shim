@@ -8,7 +8,7 @@ How it works: [docs/architecture.md](https://github.com/all1ndev/strapi-plugin-b
 npm install @all1ndev/strapi-plugin-better-auth-shim
 ```
 
-Needs Strapi `^5.66.0` with `@strapi/plugin-users-permissions`, on Node 24. The package is ESM only: Strapi loads it with `require()`, which works for ES modules on Node 24.
+Needs Strapi `^5.66.0` with `@strapi/plugin-users-permissions` and `@strapi/utils` (peer dependencies: list them in the app's dependencies with a package manager that doesn't install peers), on Node 24. The package is ESM only: Strapi loads it with `require()`, which works for ES modules on Node 24.
 
 ## Setup
 
@@ -44,7 +44,7 @@ import { createAuthClient } from 'better-auth/react';
 import { usernameClient } from 'better-auth/client/plugins';
 
 export const authClient = createAuthClient({
-  baseURL: process.env.STRAPI_URL,
+  baseURL: 'https://cms.example.com', // Strapi's URL; from env, use NEXT_PUBLIC_ or VITE_ variables
   basePath: '/api/better-auth', // remove when moving to the end-users plugin
   plugins: [usernameClient()], // optional: sign-in by username
   fetchOptions: { credentials: 'include' }, // cookie mode; or Bearer: store `set-auth-token`
