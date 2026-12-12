@@ -194,6 +194,22 @@ describe('email and password', () => {
     });
   });
 
+  test('sign-in and sign-out set only the session cookie, as Better Auth does', async () => {
+    // Koa signs cookies by default when the app has keys, adding a `.sig` cookie
+    const names = (res: Response<unknown>) =>
+      res.headers.getSetCookie().map((cookie) => parseSetCookie(cookie).name);
+
+    const res = await auth('/sign-in/email', {
+      body: { email: ALICE.email, password: ALICE.password },
+    });
+    expect(res.status).toBe(200);
+    expect(names(res)).toEqual([COOKIE]);
+
+    const signOut = await auth('/sign-out', { token: must(res.body.token), body: {} });
+    expect(signOut.status).toBe(200);
+    expect(names(signOut)).toEqual([COOKIE]);
+  });
+
   test('get-session without a session answers JSON null', async () => {
     const res = await auth('/get-session');
 
