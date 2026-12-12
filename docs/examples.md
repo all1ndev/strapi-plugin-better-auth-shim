@@ -1,6 +1,6 @@
 # Examples
 
-What the shim supports, as `better-auth/client` calls. Every call returns `{ data, error }`, and `error` carries Better Auth's `code` and `status`:
+What the shim supports, as `better-auth/client` calls. For a complete app using them, Next.js with Strapi, see [strapi-better-auth-demo](https://github.com/all1ndev/strapi-better-auth-demo). Every call returns `{ data, error }`, and `error` carries Better Auth's `code` and `status`:
 
 ```ts
 const { data, error } = await authClient.signIn.email({ email, password });
