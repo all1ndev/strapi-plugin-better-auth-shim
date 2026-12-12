@@ -2,7 +2,7 @@
 
 Use [`better-auth/client`](https://better-auth.com) in a frontend today, against Users & Permissions. The plugin serves the Better Auth endpoints under `/api/better-auth`. When the end-users plugin (Better Auth based, at `/api/auth`) replaces Users & Permissions, remove the plugin and the client's `basePath`.
 
-How it works: [docs/architecture.md](https://github.com/all1ndev/strapi-plugin-better-auth-shim/blob/main/docs/architecture.md). Client examples for everything it supports: [docs/examples.md](https://github.com/all1ndev/strapi-plugin-better-auth-shim/blob/main/docs/examples.md).
+How it works: [docs/architecture.md](https://github.com/all1ndev/strapi-plugin-better-auth-shim/blob/main/docs/architecture.md). Client examples for everything it supports: [docs/examples.md](https://github.com/all1ndev/strapi-plugin-better-auth-shim/blob/main/docs/examples.md). A full app, Next.js with Strapi: [strapi-better-auth-demo](https://github.com/all1ndev/strapi-better-auth-demo).
 
 ```bash
 npm install @all1ndev/strapi-plugin-better-auth-shim
