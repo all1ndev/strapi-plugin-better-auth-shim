@@ -1,6 +1,6 @@
 {
   "name": "@all1ndev/strapi-plugin-better-auth-shim",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Serve the Better Auth HTTP contract on top of Strapi Users & Permissions, so a frontend can use the Better Auth client today.",
   "license": "MIT",
   "repository": {
