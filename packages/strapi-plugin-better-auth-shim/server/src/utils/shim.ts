@@ -292,7 +292,7 @@ export const createShim = (strapi: Core.Strapi) => {
   };
 
   const readCookie = (ctx: Context) => {
-    const value = ctx.cookies.get(config('cookie').name);
+    const value = ctx.cookies.get(config('cookie').name, { signed: false });
     return isNonEmpty(value) ? value : null;
   };
 
@@ -461,6 +461,8 @@ export const createShim = (strapi: Core.Strapi) => {
       // `rememberMe: false`: a browser-session cookie, as Better Auth sets it.
       maxAge: persistent ? config('session').expiresIn * 1000 : undefined,
       overwrite: true,
+      // Koa signs cookies when the app has keys, adding a `.sig` cookie; the token is signed already
+      signed: false,
     };
   };
 
