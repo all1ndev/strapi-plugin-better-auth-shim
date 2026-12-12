@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Serve the Better Auth HTTP contract on top of Strapi Users & Permissions, so a frontend can use the Better Auth client today.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/all1ndev/strapi-plugin-better-auth-shim.git",
+    "directory": "packages/strapi-plugin-better-auth-shim"
+  },
+  "homepage": "https://github.com/all1ndev/strapi-plugin-better-auth-shim#readme",
+  "bugs": {
+    "url": "https://github.com/all1ndev/strapi-plugin-better-auth-shim/issues"
+  },
   "type": "module",
   "keywords": [
     "strapi",
@@ -23,6 +32,7 @@
   ],
   "scripts": {
     "build": "rm -rf dist && tsc -p server/tsconfig.build.json",
+    "prepack": "pnpm build",
     "verify": "node scripts/verify-cjs-host.cjs",
     "typecheck": "tsc -p server/tsconfig.json --noEmit"
   },
